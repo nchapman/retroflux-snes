@@ -1,6 +1,6 @@
 # Retroflux SNES changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-19
 
 - Native Super Nintendo Entertainment System core and libretro export, with battery saves
   and [machine snapshots](src/state/mod.rs) (format v2).
@@ -12,4 +12,4 @@
 - Overscan changes use the reserved viewport without restarting frontend drivers.
 
 See [release preparation](RELEASE.md) for qualification and distribution
-requirements. This version does not indicate a published binary.
+requirements. This release ships source only.
