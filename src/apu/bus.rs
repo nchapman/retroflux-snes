@@ -120,6 +120,8 @@ impl SpcBus {
     /// Read as the processor does (after the cycle has been charged).
     #[inline]
     pub(crate) fn read(&mut self, addr: u16) -> u8 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::SpcRead, 1);
         match addr {
             0x00f0..=0x00ff => {
                 let value = self.mmio_read(addr);
@@ -140,6 +142,8 @@ impl SpcBus {
     /// also take their side effect.
     #[inline]
     pub(crate) fn write(&mut self, addr: u16, value: u8) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::SpcWrite, 1);
         if (0x00f0..=0x00ff).contains(&addr) {
             self.mmio_write(addr, value);
         }
@@ -155,10 +159,14 @@ impl SpcBus {
     }
 
     pub(crate) fn stack_read(&self, sp: u8) -> u8 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::SpcRead, 1);
         self.ram[0x0100 | usize::from(sp)]
     }
 
     pub(crate) fn stack_write(&mut self, sp: u8, value: u8) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::SpcWrite, 1);
         self.ram[0x0100 | usize::from(sp)] = value;
         #[cfg(feature = "trace")]
         self.trace_write(0x0100 | u16::from(sp), value);

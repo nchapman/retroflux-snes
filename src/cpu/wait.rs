@@ -21,6 +21,8 @@ impl Cpu {
             // WAI backs up to its own opcode until the CPU wakes.
             if self.pc & 0xfff != 0xfff && code.first() == Some(&0xcb) {
                 let period = sys.cpu_mem_speed + 6;
+                #[cfg(feature = "profile")]
+                crate::profile::cpu_opcode(0xcb, (available / period) as u64);
                 sys.tick_unchecked(available / period * period);
             }
             return;
@@ -77,6 +79,13 @@ impl Cpu {
         };
         if available < period || zero != (branch == 0xf0) {
             return;
+        }
+        #[cfg(feature = "profile")]
+        {
+            let loops = (available / period) as u64;
+            crate::profile::cpu_opcode(code[0], loops);
+            crate::profile::cpu_opcode(branch, loops);
+            crate::profile::add(crate::profile::DataRead, loops * bytes as u64);
         }
         // LDA and CMP each produce the same flags and register state on
         // every iteration. Fast relative fetches leave the latch alone.

@@ -132,3 +132,46 @@ fn reverse_dma_latches_the_new_scanline_and_defers_nmi_until_bus_release() {
     assert_eq!(&sys.wram[0x1fe..=0x1ff], &[0x23, 0x81]);
     assert!(!sys.clock.nmi_pending);
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_transferred_bytes_when_hdma_aborts_dma() {
+    let mut sys = at_hdma_init(0, &[1, 0xab, 0]);
+    program_dma(&mut sys, 0x4300, 0, 0x18);
+    advance_to(&mut sys, HDMA_START - DMA_LEAD);
+    let start = sys.clock.absolute;
+    crate::profile::reset();
+    sys.write(1, 0x420b);
+    advance_to(&mut sys, H_MAX);
+    let counts = crate::profile::take();
+    assert_eq!(counts["dma.transfers"], 1);
+    assert_eq!(counts["dma.bytes"], 3);
+    assert_eq!(counts["hdma.transfers"], 1);
+    assert_eq!(counts["hdma.bytes"], 1);
+    assert_eq!(counts["cpu.data_write_bytes"], 1);
+    assert_eq!(counts["cpu.data_read_bytes"], 0);
+    assert_eq!(
+        counts["scheduler.master_clocks"],
+        sys.clock.absolute - start
+    );
+    assert_eq!(counts["ppu.lines"], 1);
+    assert!(counts["scheduler.events"] >= 2);
+    assert!(counts["spc700.cycles"] > 0);
+    assert_eq!(counts["spc700.instructions"], 0); // Boot service.
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_split_words_once_and_excludes_fetches() {
+    use crate::bus::Wrap;
+    let mut sys = machine();
+    crate::profile::reset();
+    sys.write_word(123, 0xfff, Wrap::Bank);
+    sys.write_word_high_first(321, 0x20, Wrap::Bank);
+    sys.read_word(0xfff, Wrap::Bank);
+    sys.read_instruction_word(0xfff, Wrap::Bank);
+    sys.read_instruction(0x20);
+    let counts = crate::profile::take();
+    assert_eq!(counts["cpu.data_write_bytes"], 4);
+    assert_eq!(counts["cpu.data_read_bytes"], 2);
+}

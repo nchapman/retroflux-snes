@@ -801,6 +801,8 @@ impl Spc700 {
             self.pc = pc.wrapping_add(1);
             self.tick(bus, 1);
             self.opcode = bus.read(pc);
+            #[cfg(feature = "profile")]
+            crate::profile::spc_opcode(self.opcode);
             #[cfg(feature = "trace")]
             crate::trace::spc_instruction(
                 pc,
@@ -813,6 +815,8 @@ impl Spc700 {
     }
 
     pub(super) fn tick(&mut self, bus: &mut SpcBus, cycles: u8) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::SpcCycles, u64::from(cycles));
         self.clock += i64::from(cycles);
         bus.dsp_clock += u32::from(cycles);
         #[cfg(any(test, feature = "trace"))]

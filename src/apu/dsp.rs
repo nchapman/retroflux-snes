@@ -733,6 +733,8 @@ impl Dsp {
 
     /// Pitch modulation, key-on setup, interpolation and envelope.
     fn voice_v3c(&mut self, voice: usize) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Voices, 1);
         let vbit = 1 << voice;
         if self.t_pmon & vbit != 0 {
             self.t_pitch += ((self.t_output >> 5) * self.t_pitch) >> 10;
@@ -788,6 +790,8 @@ impl Dsp {
 
     /// Gaussian interpolation between the decoded samples.
     fn interpolate(v: &Voice) -> i32 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Interpolations, 1);
         let start = (v.interp_pos >> 12) as usize + v.buf_pos;
         let input = &v.buf[start..start + 4];
         let offset = (v.interp_pos >> 4 & 0xFF) as usize;
@@ -804,6 +808,8 @@ impl Dsp {
     /// Decode the next four BRR samples.
     #[inline(never)]
     fn decode_brr(&mut self, voice: usize, ram: &[u8; 0x10000]) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::BrrDecodes, 1);
         let v = &mut self.voices[voice];
         let bytes = u16::from_be_bytes([
             self.t_brr_byte,
@@ -1110,6 +1116,8 @@ impl Dsp {
     }
 
     fn echo_27(&mut self) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Samples, 1);
         #[cfg(feature = "trace")]
         self.trace_sample();
         let left = self.t_main_out[0];

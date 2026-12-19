@@ -230,6 +230,8 @@ impl System {
     /// events that fall due. Returns false when HDMA used the same channel
     /// meanwhile, which aborts the transfer.
     fn dma_charge_byte(&mut self, channel: usize) -> bool {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DmaBytes, 1);
         self.tick(SLOW);
         self.process_due_events();
         if self.dma.hdma_ran_in_dma & (1 << channel) != 0 {
@@ -242,6 +244,8 @@ impl System {
 
     /// Perform a general-purpose DMA on `channel` (`$420B`).
     pub(crate) fn dma_transfer(&mut self, channel: usize) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DmaTransfers, 1);
         self.in_dma = true;
         self.dma.current = channel as i8;
         let (reverse, b_address, a_bank, a_address) = {
@@ -499,6 +503,11 @@ impl System {
                 offsets.len() as u16,
             );
             if do_transfer {
+                #[cfg(feature = "profile")]
+                {
+                    crate::profile::add(crate::profile::HdmaTransfers, 1);
+                    crate::profile::add(crate::profile::HdmaBytes, offsets.len() as u64);
+                }
                 for (n, &offset) in offsets.iter().enumerate() {
                     // Data bytes come from consecutive addresses; the
                     // register offset only selects the destination.

@@ -389,3 +389,27 @@ fn hires_mosaic_samples_the_even_dot_even_at_size_one() {
         assert_eq!(&ppu.pictures()[0].pixels[..8], &[1 << 11; 8]);
     }
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_separates_screen_passes_blank_and_reused_lines() {
+    let mut ppu = scene(1);
+    crate::profile::reset();
+    for _ in 0..2 {
+        ppu.start_frame();
+        for line in 0..224 {
+            ppu.render_line(line);
+        }
+        ppu.flush();
+    }
+    ppu.bg_mode = 5;
+    draw(&mut ppu);
+    ppu.forced_blanking = true;
+    draw(&mut ppu);
+    let counts = crate::profile::take();
+    assert_eq!(counts["ppu.mode1_lines"], 224);
+    assert_eq!(counts["ppu.reused_lines"], 224);
+    assert_eq!(counts["ppu.mode5_lines"], 1);
+    assert_eq!(counts["ppu.subscreen_lines"], 1);
+    assert_eq!(counts["ppu.blank_lines"], 1);
+}

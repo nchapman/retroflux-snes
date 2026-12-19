@@ -826,3 +826,28 @@ fn windowed_opcode_checks_length_only_near_mapping_boundaries() {
         }
     }
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_the_same_guest_work_with_and_without_batches() {
+    for (code, budget, instructions) in [
+        (&[0x18, 0x8a, 0x69, 1, 0xaa][..], 58, 4),
+        (&[0xcd, 0x20, 0, 0xd0, 0xfb], 216, 8),
+        (&[0xcb], 140, 10),
+    ] {
+        let run = |single| {
+            let (mut cpu, mut sys) = wait_machine(0x8000, code);
+            let start = sys.clock.absolute;
+            crate::profile::reset();
+            while sys.clock.absolute - start < budget {
+                cpu.run(&mut sys, if single { 1 } else { budget });
+            }
+            crate::profile::take()
+        };
+        let counts = run(false);
+        assert_eq!(counts["cpu.instructions"], instructions);
+        assert_eq!(counts["scheduler.master_clocks"], budget);
+        assert_eq!(counts["cpu.data_read_bytes"], counts["cpu.opcode.cd"]);
+        assert_eq!(counts, run(true));
+    }
+}

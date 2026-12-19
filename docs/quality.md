@@ -119,3 +119,46 @@ must already support the same SDK benchmark and workload APIs. Runs alternate
 order and must match case names, frame counts and digests before reporting
 median paired change (negative is faster), frame percentiles and slowest
 60-step windows. Matching digests are not hardware verification.
+
+## Profile one bottleneck
+
+Run on an idle host with trusted frozen NTSC inputs. Choose a fresh local
+output directory for each command; the default is under `target/profiles`.
+
+```sh
+mise run profile -- --suite ntsc --output target/profiles/map
+mise run profile -- --case sparkster --first 1500 --frames 240 --sample --repeat 10
+mise run profile:compare -- --base HEAD --case sparkster --first 1500 --frames 240
+```
+
+Open `index.html` locally. Sort by p95, select a game, then zoom to its
+slowest 60 frames. The counter overlay and histogram follow the selection;
+the flame graph covers the captured interval. Re-run with a smaller range
+for narrower sampling. Keep all captures private. The driver saves the raw
+measurements (`capture.json`, plus `base.json` for paired runs) before
+calling Lab's offline `profile report` or `profile compare` to render HTML
+and `report.json`.
+
+The [driver](../tools/profile_run.py) builds separate locked release targets:
+
+- Timing starts from power-on with exact pre-roll and one-based frame indices.
+  Each pass also checks a fresh full-route SDK benchmark digest outside the
+  measured window. `--timing-only` skips counters.
+- `--features profile` gathers [work counts](../src/profile.rs), not timings.
+  In the indexed PPU, blend candidates include inactive dots; `math_pixels`
+  counts actual enabled math including fixed-palette paths. Sub operands count
+  supplied colours irrespective of math enable. Empty sub spans count complete
+  eight-dot groups. Select one case for per-opcode series; unused opcodes are
+  omitted. Never use the instrumented build for release timings or exports.
+- `--sample` requires one case and macOS `sample` or Linux `perf` with
+  permission to attach. It retains only `profile_window` stacks, excluding
+  load, pre-roll and verification. Increase repeats for short selections.
+  For Rust v0 names use `rustfilt` or a compatible LLVM/GNU demangler.
+
+`profile:compare` **executes the trusted base** with the current profiling
+example and its own manifest and lockfile. Use a compatible base. Eight
+alternating pairs are the default; increase `--trials` for noisy workloads.
+Change is the median of paired trial-total percentage changes. Fewer than
+six pairs are always inconclusive. Otherwise look for a 95% median interval
+entirely outside ±2% and confirm across games. Do not substitute a digest
+match or a short interval for `mise run verify:full`.

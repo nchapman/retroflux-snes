@@ -49,6 +49,8 @@ impl System {
 
     /// Process the one event that is due.
     pub(crate) fn process_event(&mut self) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Events, 1);
         crate::trace::event(self.clock.absolute, self.clock.event.name());
         match self.clock.event {
             Event::HBlankStart => self.clock.reschedule(),
@@ -83,6 +85,8 @@ impl System {
     /// End of scanline: roll the counters over, run the sound processor up
     /// to date and apply the per-frame events.
     fn end_scanline(&mut self) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Lines, 1);
         self.apu.end_scanline(self.clock.cycles);
         #[cfg(feature = "trace")]
         println!(

@@ -24,6 +24,7 @@ publish.workspace = true
 name = "native_retroflux_snes"
 
 [features]
+profile = []
 # Print an instruction and register-port trace for divergence hunting.
 trace = []
 registers = ["dep:retroflux-trace"]

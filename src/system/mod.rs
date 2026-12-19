@@ -170,6 +170,8 @@ impl System {
     /// cycles only.
     #[inline]
     pub(crate) fn tick(&mut self, n: i32) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::MasterClocks, n as u64);
         self.clock.cycles += n;
         self.clock.absolute += n as u64;
         #[cfg(feature = "trace")]
@@ -192,6 +194,8 @@ impl System {
     /// CPU/DMA synchronisation before a transfer: events that fall due
     /// wait for the next charged cycle.
     pub(crate) fn tick_unchecked(&mut self, n: i32) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::MasterClocks, n as u64);
         self.clock.cycles += n;
         self.clock.absolute += n as u64;
     }
@@ -420,6 +424,8 @@ impl System {
 
     /// Read a byte from the bus.
     pub(crate) fn read(&mut self, address: u32) -> u8 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DataRead, 1);
         self.read_bus::<true>(address)
     }
 
@@ -441,6 +447,8 @@ impl System {
 
     /// Write a byte to the bus.
     pub(crate) fn write(&mut self, value: u8, address: u32) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DataWrite, 1);
         #[cfg(feature = "registers")]
         if let Some(port) = register_address(address) {
             crate::registers::write(port, value);
@@ -451,6 +459,8 @@ impl System {
 
     /// Read a word; the second byte follows `wrap`.
     pub(crate) fn read_word(&mut self, address: u32, wrap: Wrap) -> u16 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DataRead, 2);
         self.read_bus_word::<true>(address, wrap)
     }
 
@@ -551,6 +561,8 @@ impl System {
             }
             return;
         }
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DataWrite, 2);
         let next = address.wrapping_add(1) & 0x00ff_ffff;
         let (low, high) = (value as u8, (value >> 8) as u8);
         match self.target(address) {

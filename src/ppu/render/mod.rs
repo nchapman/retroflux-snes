@@ -231,6 +231,8 @@ impl Renderer {
             self.snapshot.invalidate();
         }
         if frame.forced_blanking {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Blank, (end_y + 1 - start_y) as u64);
             if self.wide {
                 self.even[rows.clone()].fill(build_pixel(0, 0, 0));
             }
@@ -257,6 +259,8 @@ impl Renderer {
         }
 
         if reusable && self.snapshot.unchanged(frame, end_y + 1, obj_changed) {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Reused, (end_y + 1 - start_y) as u64);
             return;
         }
         let math_sourced = frame.cgwsel & 0x30 != 0x30
@@ -271,8 +275,12 @@ impl Renderer {
             && frame.tm == frame.ts
             && self.clip[0] == self.clip[1];
         if !duplicate && (frame.interleaved() || math_sourced) {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Subscreen, (end_y + 1 - start_y) as u64);
             self.render_screen(frame, start_y, end_y, true, screen);
         }
+        #[cfg(feature = "profile")]
+        crate::profile::mode_lines(frame.bg_mode, (end_y + 1 - start_y) as u64);
         self.render_screen(frame, start_y, end_y, false, screen);
         if self.wide && (!frame.interleaved() || duplicate) {
             // Low-resolution lines still span the latched output width.

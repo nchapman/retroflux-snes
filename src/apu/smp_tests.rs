@@ -165,3 +165,23 @@ fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
     }
     assert!(bus.trace.unwrap().events.len() > 100);
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_fetch_but_not_resume() {
+    let (mut cpu, mut bus) = fixture(0xfa, 0x20);
+    crate::profile::reset();
+    cpu.run(1, &mut bus);
+    let first = crate::profile::take();
+    assert_eq!(first["spc700.instructions"], 1);
+    assert_eq!(first["spc700.opcode.fa"], 1);
+    cpu.run(4, &mut bus);
+    let rest = crate::profile::take();
+    assert_eq!(rest["spc700.instructions"], 0);
+    assert_eq!(
+        first["spc700.bus_read_bytes"] + rest["spc700.bus_read_bytes"],
+        4
+    );
+    assert_eq!(rest["spc700.bus_write_bytes"], 1);
+    assert_eq!(first["spc700.cycles"] + rest["spc700.cycles"], 5);
+}

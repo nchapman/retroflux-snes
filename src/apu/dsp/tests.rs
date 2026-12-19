@@ -109,3 +109,17 @@ fn brr_filters_preserve_history_across_ring_and_ram_wrap() {
     }
     assert_eq!(dsp.voices[0].buf_pos, 0);
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_voice_pipeline_across_partial_samples() {
+    let (mut dsp, mut ram) = active_dsp();
+    crate::profile::reset();
+    dsp.run(5, &mut ram);
+    dsp.run(32 * 80 - 5, &mut ram);
+    let counts = crate::profile::take();
+    assert_eq!(counts["dsp.samples"], 80);
+    assert_eq!(counts["dsp.voice_steps"], 8 * 80);
+    assert!((1..8 * 80).contains(&counts["dsp.interpolations"]));
+    assert!(counts["dsp.brr_decodes"] > 0);
+}

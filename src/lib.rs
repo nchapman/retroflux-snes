@@ -16,6 +16,8 @@ mod dma;
 mod io;
 mod joypad;
 mod ppu;
+#[cfg(feature = "profile")]
+pub mod profile;
 #[cfg(feature = "registers")]
 pub mod registers;
 mod state;

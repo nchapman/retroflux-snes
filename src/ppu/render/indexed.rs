@@ -34,6 +34,18 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
         }
         for y in ctx.start_y..=ctx.end_y {
             let span = y * WIDTH + left..y * WIDTH + right;
+            #[cfg(feature = "profile")]
+            {
+                use crate::profile::{self, Active, Indexed};
+                profile::add(Indexed, span.len() as u64);
+                if effect != Effect::None {
+                    let count = pass.db[span.clone()]
+                        .iter()
+                        .filter(|&&z| z & MATH != 0 || (z == 0 && backdrop_math))
+                        .count();
+                    profile::add(Active, count as u64);
+                }
+            }
             if effect == Effect::None {
                 for (out, &pixel) in pass.s[span.clone()].iter_mut().zip(&indices[span]) {
                     *out = palette[usize::from(pixel)];
@@ -41,6 +53,8 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
             } else if !uses_sub
                 || (sprites_only && pass.sub_z[span.clone()].iter().all(|&z| z == 0))
             {
+                #[cfg(feature = "profile")]
+                crate::profile::add(crate::profile::Fixed, span.len() as u64);
                 // No sprite supplied an operand anywhere in this span.
                 for ((out, &pixel), &z) in pass.s[span.clone()]
                     .iter_mut()
@@ -50,7 +64,34 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     *out = fixed[usize::from(pixel) | (usize::from(z & MATH) << 2)];
                 }
             } else {
-                let mut blend = |effect| {
+                #[cfg(feature = "profile")]
+                {
+                    use crate::profile::{self, Blend, Half, Other};
+                    profile::add(Blend, span.len() as u64);
+                    if pass.fixed_colour == 0 {
+                        profile::add(profile::BlackFixed, span.len() as u64);
+                    }
+                    for chunk in pass.sub_z[span.clone()].as_chunks::<8>().0 {
+                        if chunk.iter().all(|z| z & 0x20 == 0) {
+                            profile::add(profile::Empty, 1);
+                        }
+                    }
+                    if matches!(
+                        effect,
+                        Effect::AddHalfSub | Effect::SubHalfSub | Effect::AddCapHalfSub
+                    ) {
+                        profile::add(Half, span.len() as u64);
+                    }
+                    profile::add(
+                        Other,
+                        pass.sub_z[span.clone()]
+                            .iter()
+                            .filter(|&&z| z & 0x20 != 0)
+                            .count() as u64,
+                    );
+                }
+                let black_fixed = pass.fixed_colour == 0;
+                let mut blend = |effect, skip_black: bool| {
                     assert!(span.end <= pass.s.len() && span.end <= pass.db.len());
                     assert!(
                         span.end <= indices.len()
@@ -59,6 +100,13 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     );
                     for pos in span.clone() {
                         let pixel = palette[usize::from(indices[pos])];
+                        // Full add/subtract with a black fallback is identity
+                        // for canonical palette colours. Transparent runs need
+                        // neither a main-depth test nor a colour operation.
+                        if skip_black && pass.sub_z[pos] & 0x20 == 0 {
+                            pass.s[pos] = pixel;
+                            continue;
+                        }
                         let z = pass.db[pos];
                         let active = (z & MATH != 0) | ((z == 0) & backdrop_math);
                         let other = (pass.sub_z[pos] & 0x20 != 0).then_some(pass.sub[pos]);
@@ -67,13 +115,18 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     }
                 };
                 match effect {
-                    Effect::Add => blend(Effect::Add),
-                    Effect::Sub => blend(Effect::Sub),
-                    Effect::AddHalfSub => blend(Effect::AddHalfSub),
-                    Effect::SubHalfSub => blend(Effect::SubHalfSub),
-                    _ => blend(effect),
+                    Effect::Add if black_fixed => blend(Effect::Add, true),
+                    Effect::Sub if black_fixed => blend(Effect::Sub, true),
+                    Effect::Add => blend(Effect::Add, false),
+                    Effect::Sub => blend(Effect::Sub, false),
+                    Effect::AddHalfSub => blend(Effect::AddHalfSub, false),
+                    Effect::SubHalfSub => blend(Effect::SubHalfSub, false),
+                    _ => blend(effect, false),
                 }
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

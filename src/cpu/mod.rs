@@ -294,6 +294,8 @@ impl Cpu {
             #[cfg(not(feature = "trace"))]
             let pc = self.pc;
             let opcode = self.fetch_opcode(sys);
+            #[cfg(feature = "profile")]
+            crate::profile::cpu_opcode(opcode, 1);
             // The high byte of the prefetch is two bytes ahead. Only
             // inspect a potential index update if that's ADC immediate.
             #[cfg(not(feature = "trace"))]
@@ -387,6 +389,12 @@ impl Cpu {
         let clocks = 3 * 6 + i32::from(length - 1) * sys.cpu_mem_speed;
         if Self::batch_budget(sys, remaining) < clocks {
             return false;
+        }
+        #[cfg(feature = "profile")]
+        {
+            crate::profile::cpu_opcode(second, 1);
+            crate::profile::cpu_opcode(0x69, 1);
+            crate::profile::cpu_opcode(transfer, 1);
         }
         let stride = if self.m() {
             u16::from(code[3])
