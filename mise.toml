@@ -100,12 +100,13 @@ run = [
 
 [tasks."verify:full"]
 description = "Build, preflight and verify acceptance, reset, restore and battery saves"
+usage = 'flag "-j --jobs <jobs>" default="1" help="Concurrent cases per verification stage (1–32)"'
 run = [
     { task = "build:export" },
     { task = "doctor" },
-    "sh tools/lab.sh --local retroflux.local.toml verify",
-    "sh tools/lab.sh --local retroflux.local.toml suite transitions --group acceptance",
-    "sh tools/lab.sh --local retroflux.local.toml suite saves --suite ntsc",
+    'sh tools/lab.sh --local retroflux.local.toml verify --jobs "${usage_jobs:-1}"',
+    'sh tools/lab.sh --local retroflux.local.toml suite transitions --group acceptance --jobs "${usage_jobs:-1}"',
+    'sh tools/lab.sh --local retroflux.local.toml suite saves --suite ntsc --jobs "${usage_jobs:-1}"',
 ]
 
 [tasks."release:check"]

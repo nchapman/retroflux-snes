@@ -42,6 +42,22 @@ across deterministic timer, port and DSP deadlines.
 Install both tools before `mise run release:check`, which also needs trusted
 private inputs. A public check cannot establish frozen gameplay parity.
 
+## Parallel verification
+
+With trusted private inputs, run independent cases concurrently:
+
+```sh
+mise run verify -- --jobs 4
+mise run verify:full -- --jobs 4
+```
+
+Both default to one case at a time. The full task applies the same limit
+(1–32) to gameplay, transitions and save checks in sequence. Each case can
+launch multiple core processes. Reduce the limit if memory is tight or
+workers time out. Reports keep suite order, but stderr can interleave.
+Use serial runs for lifecycle timings; benchmark and profiler trials are
+not parallelized.
+
 ## Inspect register accesses during frozen gameplay
 
 From this checkout with private [acceptance inputs](../suites/gameplay/README.md):
