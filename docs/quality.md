@@ -16,6 +16,15 @@ functions in context. Explain surprising timing constants with a regression
 test. For a fast path, compare against simple execution both inside its safe
 window and at the first event that must stop it.
 
+`check` builds the debug workspace before explicitly running
+`cargo test --locked --test parity -- --ignored`. This test loads that trusted
+export and runs the original counter cartridge alongside the native session.
+It compares AV, both pads via WRAM, VRAM, v2 state bytes and battery data
+across restore, reset and a fresh load. The C ABI tests separately check
+rejected geometry. Library tests also check the pre-migration running v2
+snapshot digest and compare generated SPC700 handlers to the step interpreter
+across deterministic timer, port and DSP deadlines.
+
 - `mise run coverage` requires at least 90% total native line coverage from
   library and integration tests with default features. CI installs `cargo-llvm-cov` 0.9.1 and
   `mise exec -- rustup component add llvm-tools-preview`. Inline tests
@@ -51,7 +60,10 @@ and plays every step from a fresh load using SDK defaults. No reference,
 new recordings, external saves or decision server. Keep reports private:
 they include case and input identities. Use only successful output. The
 runner rejects incomplete rosters, option overrides, workloads over 256 KiB
-and groups over 500,000 steps. Use trusted, immutable files: the runner
+and groups over 500,000 steps. The shared workload reader checks the exact
+public acceptance roster before replay. Each ZIP must have exactly one regular
+file matching the exported member name, and each loaded cartridge must select
+NTSC. Use trusted, immutable files: the runner
 preflights file sizes (64 MiB each) and limits ROMs to 64 MiB. Lab's ZIP
 and recording readers reopen paths; don't modify inputs during verification
 or replay.
@@ -73,19 +85,37 @@ line coverage gate. The `registers` feature is off in ordinary builds.
 
 ## Comparing throughput
 
-From the root of a trusted Git checkout with a committed lockfile:
+From a trusted checkout, run the two original LoROM probes (BG1 and
+pseudo-hires with overscan), or compare against a compatible local revision:
 
 ```sh
+cargo run --release --locked --example bench
 mise run bench:compare -- HEAD --pairs 4
 ```
 
-This executes both revisions. Use Python 3, Git and tar on an idle machine.
-The [driver](../tools/bench_compare.py) builds the same current
-[probe](../examples/bench.rs) against the selected commit and worktree
-in separate release directories. It alternates order and reports the median
-paired change (negative is faster). Each process warms up for 30 steps and
-times 600 more, including SDK recording but excluding checksum work.
-It refuses a comparison if step counts or per-run checksums of the displayed
-frames, AV modes and audio differ. The checksum is local to the toolchain,
-not a frozen digest or a check of internal state. Use `bench:suite` on
-authorized, verified routes for gameplay timing.
+For authorized private NTSC acceptance inputs, pipe a verified Lab export
+directly to either command. Unlike register coverage, these commands accept
+a filtered selection. Use the same file, frame, ZIP and default-option rules
+as above. Keep workload JSON, diagnostics and results private.
+
+```sh
+set -o pipefail
+mise run lab -- suite workload --json --suite ntsc --case "$CASE" |
+  cargo run --release --locked --example bench -- --workload
+mise run lab -- suite workload --json --suite ntsc --case "$CASE" |
+  mise run bench:compare -- --base HEAD --workload - --timeout 600 --json
+```
+
+Synthetic trials warm up for 30 steps and time 600. Replay trials preload
+one recording at a time and measure from step one. The SDK times native
+steps with counting sinks, then replays separately to hash AV callbacks,
+the final snapshot and persistent data. The example emits one JSON line per
+case; `bench:suite` remains a separate Lab timing workflow.
+
+The [driver](../tools/bench_compare.py) executes both revisions. Use Python 3,
+Git and tar on an idle machine. It copies only the self-contained current
+[example](../examples/bench.rs) into the archived base; both locked manifests
+must already support the same SDK benchmark and workload APIs. Runs alternate
+order and must match case names, frame counts and digests before reporting
+median paired change (negative is faster), frame percentiles and slowest
+60-step windows. Matching digests are not hardware verification.

@@ -57,7 +57,7 @@ checkpoint replays are excluded.
   beside a yellow car. The pilot matched Snes9x against itself for all
   1,920 steps on video, audio and AV metadata. Changing only candidate
   overscan to `disabled` produced the expected AV mismatch at step 0.
-- The independent [Retroflux generated LoROM probe](https://github.com/nchapman/retroflux/blob/75cb0559868b9c61e3758f88b5e39c1186c3d47f/docs/compatibility.md#phase-7e-nestopia-and-snes9x)
+- The independent [Retroflux generated LoROM probe](https://github.com/nchapman/retroflux/blob/d9effdcbe65e6a38987587f0d5508f070fe7415a/docs/compatibility.md#phase-7e-nestopia-and-snes9x)
   passed again against the same binary. With automatic overscan it returned
   21,249 stereo frames in 40 steps, 5,256 after a 10-step restart, and
   31,485 in 60 steps from the snapshot. The last run changed from 256×224

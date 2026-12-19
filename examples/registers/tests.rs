@@ -1,5 +1,6 @@
 use super::*;
-use retroflux_recording::Recording;
+use retroflux_recording::{Recording, Replay, content_id};
+use std::fs;
 use std::path::Path;
 
 fn fixture(dir: &Path) -> Value {
@@ -23,12 +24,14 @@ fn fixture(dir: &Path) -> Value {
     writer.push(last).unwrap();
     writer.publish(2, |_| Ok(())).unwrap();
     let movie = Replay::open(&recording).unwrap();
-    let cases:Vec<_> = roster().unwrap().into_iter().map(|(suite,name)|json!({
-        "suite":suite, "group":"acceptance", "mode":MODE, "id":name,
+    let (suite, mode, plan) = PLANS[0];
+    let plan: Value = serde_json::from_str(plan).unwrap();
+    let cases:Vec<_> = plan["cases"].as_array().unwrap().iter().map(|case|json!({
+        "suite":suite, "group":"acceptance", "mode":mode, "id":case["id"],
         "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
         "recording":recording,"encoding":movie.encoding(),
         "recording_checksum":blake3::Hash::from(movie.checksum).to_string(),
-        "frames":movie.frames, "candidate_options":[]
+        "frames":movie.frames, "candidate_options":[], "reference_options":{}
     })).collect();
     json!({"schema":"retroflux.workload.v1","project":PROJECT,"cases":cases})
 }
@@ -63,17 +66,24 @@ fn final_input_reaches_each_machine_and_combined_totals_omit_paths() {
 
 #[test]
 fn bounded_reads_reject_growth_past_the_limit() {
-    let mut stream = &b"12345678"[..];
-    assert!(read_bounded(&mut stream, 4).is_err());
-    assert_eq!(stream, b"678");
-    assert_eq!(read_bounded(stream, 3).unwrap(), b"678");
+    let dir = tempfile::tempdir().unwrap();
+    let json = fixture(dir.path()).to_string();
+    let limits = Limits {
+        max_json: json.len() as u64,
+        ..LIMITS
+    };
+    assert!(workload::read(json.as_bytes(), PROJECT, limits).is_ok());
+    let padded = format!("{json}  ");
+    let mut stream = padded.as_bytes();
+    assert!(workload::read(&mut stream, PROJECT, limits).is_err());
+    assert_eq!(stream, b" ");
 }
 
 #[test]
 fn rejects_partial_duplicate_and_unsupported_workloads() {
     let dir = tempfile::tempdir().unwrap();
     let mut data = fixture(dir.path());
-    assert!(workload(&vec![b' '; MAX_JSON as usize + 1][..]).is_err());
+    assert!(workload(&vec![b' '; LIMITS.max_json as usize + 1][..]).is_err());
     for (key, value) in [
         ("group", json!("diagnostics")),
         ("mode", json!("unknown")),
@@ -96,7 +106,6 @@ fn rejects_partial_duplicate_and_unsupported_workloads() {
 fn rechecks_open_files_against_exported_identities() {
     let dir = tempfile::tempdir().unwrap();
     let data = fixture(dir.path());
-    let original = &data["cases"][0];
     for (key, value) in [
         ("content_id", json!("0".repeat(64))),
         ("recording_checksum", json!("0".repeat(64))),
@@ -104,14 +113,42 @@ fn rechecks_open_files_against_exported_identities() {
         ("encoding", json!("raw")),
         ("zip_member", json!("absent")),
     ] {
-        let mut bad = original.clone();
-        bad[key] = value;
+        let mut bad = data.clone();
+        bad["cases"][0][key] = value;
         assert!(
-            replay(&serde_json::from_value(bad).unwrap()).is_err(),
+            workload(bad.to_string().as_bytes())
+                .and_then(|routes| replay(&routes[0]))
+                .is_err(),
             "{key}"
         );
     }
-    let row: Route = serde_json::from_value(original.clone()).unwrap();
-    fs::write(&row.content, b"replaced").unwrap();
+    let row = workload(data.to_string().as_bytes()).unwrap().remove(0);
+    fs::write(dir.path().join("fixture.sfc"), b"replaced").unwrap();
     assert!(replay(&row).is_err());
+}
+
+#[test]
+fn zip_requires_one_regular_file_with_the_exported_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = fixture(dir.path());
+    let rom = fs::read(dir.path().join("fixture.sfc")).unwrap();
+    let archive = dir.path().join("fixture.zip");
+    let write_archive = |names: &[&str]| {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for &name in names {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&rom).unwrap();
+        }
+        zip.finish().unwrap();
+    };
+    data["cases"][0]["content"] = json!(archive);
+    data["cases"][0]["zip_member"] = json!("game.sfc");
+    let routes = workload(data.to_string().as_bytes()).unwrap();
+    write_archive(&["game.sfc"]);
+    assert!(replay(&routes[0]).is_ok());
+    write_archive(&["renamed.sfc"]);
+    assert!(replay(&routes[0]).is_err());
+    write_archive(&["game.sfc", "notes.txt"]);
+    assert!(replay(&routes[0]).is_err());
 }

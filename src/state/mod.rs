@@ -7,7 +7,7 @@ mod codec;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use codec::{Field, field_size, record, tags};
+pub(crate) use codec::{Field, record, tags};
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
 
 use crate::{Cpu, Machine, System, bus, io::Io, system::PcWindow};

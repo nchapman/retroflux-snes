@@ -93,3 +93,36 @@ fn fixed_width_writes_and_v2_layout() {
     restored.unserialize(&state).unwrap();
     assert!(capture(&restored) == state);
 }
+
+#[test]
+fn running_v2_state_matches_original_wire_image() {
+    let mut live = machine();
+    live.system.run_frame(&mut live.cpu);
+    live.system.audio_samples();
+    assert_eq!(
+        blake3::hash(&capture(&live)).to_hex().as_str(),
+        "3b5b9d59d60dff3c59a8516527c4d3ff8ad982b6286538b99168dcba200f8597"
+    );
+}
+
+#[test]
+fn scheduler_tags_and_dsp_fields_keep_their_wire_widths() {
+    use crate::clock::{Clock, Event};
+    let mut clock = Clock::new();
+    clock.cycles = -2;
+    clock.absolute = 0x0807_0605_0403_0201;
+    clock.event = Event::HdmaInit;
+    clock.next_event = 20;
+    let mut bytes = vec![0; Clock::SIZE + 5];
+    let mut out = Writer::new(&mut bytes);
+    clock.save(&mut out).unwrap();
+    255usize.save(&mut out).unwrap();
+    (-2i16, 0x1234i16).save(&mut out).unwrap();
+    out.finish().unwrap();
+    assert_eq!(
+        &bytes[..17],
+        &[254, 255, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8, 5, 20, 0, 0, 0]
+    );
+    assert_eq!(&bytes[Clock::SIZE..], &[255, 254, 255, 0x34, 0x12]);
+    assert!(256usize.save(&mut Writer::new(&mut [0])).is_err());
+}

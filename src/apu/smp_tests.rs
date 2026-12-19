@@ -119,3 +119,49 @@ fn timer_sync_precedes_mmio_side_effects_even_across_dsp_catch_up() {
     cpu.tick(&mut bus, 16);
     assert_eq!(bus.read(0xff), 1);
 }
+
+#[test]
+fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
+    use crate::state::Field;
+    use retroflux_state::Writer;
+
+    fn program() -> (Spc700, SpcBus) {
+        let (cpu, mut bus) = fixture(0, 0);
+        let code = [
+            0xe4, 0xf4, // MOV A, incoming port
+            0xc4, 0xfc, // vary timer 2 target while running
+            0xe4, 0xff, // read and clear timer 2
+            0xc4, 0xf5, // publish count
+            0xab, 0x10, // INC direct RAM
+            0xe4, 0xf3, // DSP read catches up the shared clock
+            0x2f, 0xf2, // BRA to start
+        ];
+        bus.ram[0x200..0x200 + code.len()].copy_from_slice(&code);
+        (cpu, bus)
+    }
+    let (mut fast, mut bus) = program();
+    let (mut slow, mut other) = program();
+    let mut left = vec![0; SpcBus::SIZE];
+    let mut right = left.clone();
+    let mut seed = 0x5a17_u32;
+    for slice in 0..512 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let cycles = i64::from((seed >> 24) % 97);
+        for b in [&mut bus, &mut other] {
+            b.cpu_ports[0] = (seed >> 12) as u8 & 7;
+        }
+        fast.run(cycles, &mut bus);
+        interpret(&mut slow, &mut other, cycles);
+        assert_eq!(fast, slow, "slice {slice}");
+        assert_eq!(bus.now, other.now);
+        assert_eq!(
+            bus.trace.as_ref().unwrap().events,
+            other.trace.as_ref().unwrap().events
+        );
+        bus.save(&mut Writer::new(&mut left)).unwrap();
+        other.save(&mut Writer::new(&mut right)).unwrap();
+        assert!(left == right, "bus state at slice {slice}");
+        assert_eq!(bus.dsp.take_samples(), other.dsp.take_samples());
+    }
+    assert!(bus.trace.unwrap().events.len() > 100);
+}
