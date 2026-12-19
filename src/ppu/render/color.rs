@@ -174,12 +174,23 @@ impl Colors {
         if scaled_before != Some(brightness) {
             self.direct_dirty = true;
         }
-        for (pixel, &colour) in self.screen.iter_mut().zip(cgdata) {
-            *pixel = build_pixel(
-                self.xb[usize::from(colour & 0x1f)],
-                self.xb[usize::from(colour >> 5 & 0x1f)],
-                self.xb[usize::from(colour >> 10 & 0x1f)],
-            );
+        if brightness == 15 {
+            // At full brightness CGRAM needs only a BGR555 -> RGB565
+            // shuffle. Duplicate the high green bit as in build_pixel.
+            for (pixel, &colour) in self.screen.iter_mut().zip(cgdata) {
+                *pixel = (colour << 11)
+                    | ((colour & 0x3e0) << 1)
+                    | ((colour & 0x200) >> 4)
+                    | ((colour >> 10) & 31);
+            }
+        } else {
+            for (pixel, &colour) in self.screen.iter_mut().zip(cgdata) {
+                *pixel = build_pixel(
+                    self.xb[usize::from(colour & 0x1f)],
+                    self.xb[usize::from(colour >> 5 & 0x1f)],
+                    self.xb[usize::from(colour >> 10 & 0x1f)],
+                );
+            }
         }
         self.brightness = Some(brightness);
     }
@@ -256,6 +267,25 @@ pub(crate) fn color_sub_half(c1: u16, c2: u16, zero: &[u16; 0x1_0000]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::color_add_half;
+
+    #[test]
+    fn full_brightness_matches_scalar_conversion_for_every_cgram_colour() {
+        let mut colors = super::Colors::new();
+        for high in 0..128u16 {
+            let palette = std::array::from_fn(|low| high << 8 | low as u16);
+            colors.update_palette(&palette, 15);
+            for (&source, &actual) in palette.iter().zip(colors.screen.iter()) {
+                assert_eq!(
+                    actual,
+                    super::build_pixel(
+                        (source & 31) as u8,
+                        (source >> 5 & 31) as u8,
+                        (source >> 10) as u8,
+                    )
+                );
+            }
+        }
+    }
 
     #[test]
     fn half_add_averages_each_channel_rounding_down() {

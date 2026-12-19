@@ -325,9 +325,9 @@ impl Cpu {
             table::execute(self, sys, opcode);
             #[cfg(not(feature = "trace"))]
             if opcode == 0xcb
-                || (matches!(opcode, 0xd0 | 0xf0)
-                    && matches!(pc.wrapping_sub(self.pc), 2 | 3)
-                    && !self.waiting_for_interrupt)
+                || (!self.waiting_for_interrupt
+                    && matches!(opcode, 0x90 | 0xb0 | 0xd0 | 0xf0)
+                    && matches!(pc.wrapping_sub(self.pc), 2..=5))
             {
                 self.skip_wait(sys, budget.saturating_sub(sys.clock.absolute - start));
             }

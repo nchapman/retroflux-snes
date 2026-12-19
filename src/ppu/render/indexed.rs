@@ -91,40 +91,54 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     );
                 }
                 let black_fixed = pass.fixed_colour == 0;
-                let mut blend = |effect, skip_black: bool| {
-                    assert!(span.end <= pass.s.len() && span.end <= pass.db.len());
-                    assert!(
-                        span.end <= indices.len()
-                            && span.end <= pass.sub.len()
-                            && span.end <= pass.sub_z.len()
-                    );
-                    for pos in span.clone() {
-                        let pixel = palette[usize::from(indices[pos])];
-                        // Full add/subtract with a black fallback is identity
-                        // for canonical palette colours. Transparent runs need
-                        // neither a main-depth test nor a colour operation.
-                        if skip_black && pass.sub_z[pos] & 0x20 == 0 {
-                            pass.s[pos] = pixel;
-                            continue;
-                        }
-                        let z = pass.db[pos];
-                        let active = (z & MATH != 0) | ((z == 0) & backdrop_math);
-                        let other = (pass.sub_z[pos] & 0x20 != 0).then_some(pass.sub[pos]);
-                        let result = pass.combine(effect, pixel, other);
-                        pass.s[pos] = if active { result } else { pixel };
-                    }
-                };
+                macro_rules! blend {
+                    ($effect:expr, $skip:expr) => {
+                        blend_span(pass, indices, palette, span, backdrop_math, $effect, $skip)
+                    };
+                }
                 match effect {
-                    Effect::Add if black_fixed => blend(Effect::Add, true),
-                    Effect::Sub if black_fixed => blend(Effect::Sub, true),
-                    Effect::Add => blend(Effect::Add, false),
-                    Effect::Sub => blend(Effect::Sub, false),
-                    Effect::AddHalfSub => blend(Effect::AddHalfSub, false),
-                    Effect::SubHalfSub => blend(Effect::SubHalfSub, false),
-                    _ => blend(effect, false),
+                    Effect::Add if black_fixed => blend!(Effect::Add, true),
+                    Effect::Sub if black_fixed => blend!(Effect::Sub, true),
+                    Effect::Add => blend!(Effect::Add, false),
+                    Effect::Sub => blend!(Effect::Sub, false),
+                    Effect::AddHalfSub => blend!(Effect::AddHalfSub, false),
+                    Effect::SubHalfSub => blend!(Effect::SubHalfSub, false),
+                    _ => blend!(effect, false),
                 }
             }
         }
+    }
+}
+
+// Specialize on the effect and fallback at the span boundary, rather
+// than dispatching through every possible math operation on every dot.
+#[inline(always)]
+fn blend_span(
+    pass: &mut Pass<'_>,
+    indices: &[u8],
+    palette: &[u16; 256],
+    span: std::ops::Range<usize>,
+    backdrop_math: bool,
+    effect: Effect,
+    skip_black: bool,
+) {
+    assert!(span.end <= pass.s.len() && span.end <= pass.db.len());
+    assert!(
+        span.end <= indices.len() && span.end <= pass.sub.len() && span.end <= pass.sub_z.len()
+    );
+    for pos in span {
+        let pixel = palette[usize::from(indices[pos])];
+        // Full add/subtract with a black fallback is identity
+        // for canonical palette colours. Inactive pixels also need
+        // no subscreen colour lookup or arithmetic.
+        let z = pass.db[pos];
+        let active = (z & MATH != 0) | ((z == 0) & backdrop_math);
+        if !active | (skip_black && pass.sub_z[pos] & 0x20 == 0) {
+            pass.s[pos] = pixel;
+            continue;
+        }
+        let other = (pass.sub_z[pos] & 0x20 != 0).then_some(pass.sub[pos]);
+        pass.s[pos] = pass.combine(effect, pixel, other);
     }
 }
 

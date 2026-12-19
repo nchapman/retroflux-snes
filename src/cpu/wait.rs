@@ -30,7 +30,29 @@ impl Cpu {
 
         // A taken short branch has just refreshed the PC window. Verify
         // the complete loop in that window, including the back edge.
+        let direct_penalty = if self.dp & 0xff == 0 { 0 } else { 6 };
+        // LDA dp; CMP #limit; branch back on the unsigned result. The
+        // accumulator width determines both load and immediate length.
+        let mut threshold = None;
         let (address, length, branch, penalty) = match *code {
+            [0xa5, d, 0xc9, lo, branch, 0xfa, ..] if self.m() => {
+                threshold = Some(u16::from(lo));
+                (
+                    u32::from(self.dp.wrapping_add(u16::from(d))),
+                    6,
+                    branch,
+                    direct_penalty,
+                )
+            }
+            [0xa5, d, 0xc9, lo, hi, branch, 0xf9, ..] if !self.m() => {
+                threshold = Some(u16::from_le_bytes([lo, hi]));
+                (
+                    u32::from(self.dp.wrapping_add(u16::from(d))),
+                    7,
+                    branch,
+                    direct_penalty,
+                )
+            }
             [0xad | 0xcd, lo, hi, branch, 0xfb, ..] => (
                 u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi])),
                 5,
@@ -41,11 +63,11 @@ impl Cpu {
                 u32::from(self.dp.wrapping_add(u16::from(d))),
                 4,
                 branch,
-                if self.dp & 0xff == 0 { 0 } else { 6 },
+                direct_penalty,
             ),
             _ => return,
         };
-        if self.pc & 0xfff >= 0x1000 - length || !matches!(branch, 0xd0 | 0xf0) {
+        if self.pc & 0xfff >= 0x1000 - length {
             return;
         }
         // Only WRAM is sampled. Never speculate on a register read, or
@@ -77,13 +99,25 @@ impl Cpu {
         } else {
             value == 0
         };
-        if available < period || zero != (branch == 0xf0) {
+        let taken = match (threshold, branch) {
+            (Some(limit), 0x90) => value < limit,
+            (Some(limit), 0xb0) => value >= limit,
+            (Some(limit), 0xf0) => value == limit,
+            (Some(limit), 0xd0) => value != limit,
+            (None, 0xf0) => zero,
+            (None, 0xd0) => !zero,
+            _ => false,
+        };
+        if available < period || !taken {
             return;
         }
         #[cfg(feature = "profile")]
         {
             let loops = (available / period) as u64;
             crate::profile::cpu_opcode(code[0], loops);
+            if threshold.is_some() {
+                crate::profile::cpu_opcode(0xc9, loops);
+            }
             crate::profile::cpu_opcode(branch, loops);
             crate::profile::add(crate::profile::DataRead, loops * bytes as u64);
         }
@@ -94,10 +128,14 @@ impl Cpu {
         } else {
             ops::lda(self, value);
         }
+        if let Some(limit) = threshold {
+            ops::cmp_a(self, limit);
+        }
+        let latch = threshold.unwrap_or(value);
         sys.open_bus = if bytes == 1 {
-            value as u8
+            latch as u8
         } else {
-            (value >> 8) as u8
+            (latch >> 8) as u8
         };
         sys.tick_unchecked(available / period * period);
     }

@@ -183,3 +183,26 @@ Change is the median of paired trial-total percentage changes. Fewer than
 six pairs are always inconclusive. Otherwise look for a 95% median interval
 entirely outside ±2% and confirm across games. Do not substitute a digest
 match or a short interval for `mise run verify:full`.
+
+### Worked example: colour math and CPU waits
+
+The following 240-frame windows on the `5c738c3` baseline illustrate how to
+choose what to measure. Reproduce with `mise run profile -- --case ID --first
+FRAME --frames 240 --sample --repeat 12`. Sample counts vary by host.
+
+- `earthworm-jim`, frame 1420: 193 of 851 in-window samples ended in the
+  indexed blend loop. About 55,905 candidate pixels per frame yielded only
+  29,129 enabled math pixels. Dispatch common effects once per span and
+  skip inactive colour operations, not depth or window resolution.
+- `clay-fighter`, frame 2350: palette updates accounted for 46 of 828
+  samples even though the subscreen blend count was zero. Full brightness
+  permits a channel shuffle; other brightness levels still use scaled tables.
+- `super-turrican-2`, frame 1200: CPU execution accounted for 134 of 708
+  leaf samples. Roughly 3,374 direct loads and 1,684 immediate compares per
+  frame prompted a separate check of taken back edges across the route.
+  Only batch complete, stable WRAM polls before the next deadline. The
+  interpreter must handle I/O and the iteration that reaches an event.
+
+Recheck the **whole** route with `mise run profile:compare -- --base 5c738c3
+--case ID --trials 10`. Window samples guide the investigation; they do not
+measure the speedup. Compare the suite with the pinned oracle separately.

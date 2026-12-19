@@ -652,6 +652,56 @@ fn compare_polling_resamples_wram_before_skipping() {
 }
 
 #[test]
+fn direct_threshold_waits_match_single_steps_at_deadlines() {
+    for (branch, value) in [
+        (0x90, 0x34),
+        (0xb0, 0x80),
+        (0xb0, 0x81),
+        (0xd0, 0xff),
+        (0xf0, 0x80),
+    ] {
+        // Emulation mode, unaligned direct page and a page-crossing branch.
+        check_batch(
+            0x80fc,
+            &[0xa5, 0x20, 0xc9, 0x80, branch, 0xfa],
+            |cpu, sys| {
+                cpu.dp = 1;
+                sys.wram[0x21] = value;
+            },
+            &[1, 73, 74, 75, 222, 500, 2000],
+        );
+        check_batch(
+            0x80_8000,
+            &[0xa5, 0x20, 0xc9, 0x12, 0x80, branch, 0xf9],
+            |cpu, sys| {
+                cpu.e = false;
+                cpu.p &= !MEMORY;
+                sys.wram[0x20..=0x21].copy_from_slice(&[0x12, value]);
+                sys.clock.nmi_pending = true;
+                sys.clock.nmi_trigger_pos = sys.clock.cycles + 513;
+            },
+            &[127, 128, 129, 500],
+        );
+    }
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn threshold_wait_resamples_and_leaves_the_immediate_on_the_bus() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xa5, 0x20, 0xc9, 0x80, 0x90, 0xfa]);
+    let start = sys.clock.absolute;
+    sys.wram[0x20] = 0x7f;
+    cpu.skip_wait(&mut sys, 125);
+    assert_eq!(sys.clock.absolute - start, 124);
+    assert_eq!(cpu.a, 0xab7f);
+    assert_eq!(sys.open_bus, 0x80);
+    assert!(!cpu.carry());
+    sys.wram[0x20] = 0x80;
+    cpu.skip_wait(&mut sys, 124);
+    assert_eq!(sys.clock.absolute - start, 124);
+}
+
+#[test]
 fn polling_matches_single_steps_across_budgets_refresh_and_scanlines() {
     const BUDGETS: &[u64] = &[1, 53, 54, 55, 107, 108, 109, 512, 1955, 5000];
     // Emulation mode branch crosses a page, but not a mapping block.
@@ -833,6 +883,7 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
     for (code, budget, instructions) in [
         (&[0x18, 0x8a, 0x69, 1, 0xaa][..], 58, 4),
         (&[0xcd, 0x20, 0, 0xd0, 0xfb], 216, 8),
+        (&[0xa5, 0x20, 0xc9, 0x80, 0x90, 0xfa], 186, 9),
         (&[0xcb], 140, 10),
     ] {
         let run = |single| {
@@ -847,7 +898,10 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
         let counts = run(false);
         assert_eq!(counts["cpu.instructions"], instructions);
         assert_eq!(counts["scheduler.master_clocks"], budget);
-        assert_eq!(counts["cpu.data_read_bytes"], counts["cpu.opcode.cd"]);
+        assert_eq!(
+            counts["cpu.data_read_bytes"],
+            counts["cpu.opcode.cd"] + counts["cpu.opcode.a5"]
+        );
         assert_eq!(counts, run(true));
     }
 }
