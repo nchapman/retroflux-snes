@@ -1,0 +1,25 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+
+[licenses]
+include-dev = true
+allow = ["MIT", "Apache-2.0", "ISC", "Zlib", "BSD-2-Clause", "BSD-3-Clause", "Unicode-3.0"]
+exceptions = [
+    { crate = "retroflux-snes", allow = ["GPL-2.0-only"] },
+    { crate = "retroflux-snes-libretro", allow = ["GPL-2.0-only"] },
+    { crate = "triple_buffer", allow = ["MPL-2.0"] },
+]
+
+# tools/audit_export.py imposes a stricter policy on the shipped graph.
+
+[bans]
+multiple-versions-include-dev = true
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/nchapman/retroflux.git"]
+required-git-spec = "rev"

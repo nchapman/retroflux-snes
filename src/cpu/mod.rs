@@ -1,0 +1,497 @@
+//! 65C816 register file, status flags and execution stepping.
+
+pub(crate) mod addr;
+pub(crate) mod ops;
+pub(crate) mod ops_implied;
+pub(crate) mod table;
+
+#[cfg(test)]
+mod tests;
+#[cfg(not(feature = "trace"))]
+mod wait;
+
+use crate::bus::Wrap;
+use crate::system::System;
+
+/// Status register bits.
+pub(crate) const CARRY: u8 = 0x01;
+pub(crate) const ZERO: u8 = 0x02;
+pub(crate) const IRQ_DISABLE: u8 = 0x04;
+pub(crate) const DECIMAL: u8 = 0x08;
+pub(crate) const OVERFLOW: u8 = 0x40;
+pub(crate) const NEGATIVE: u8 = 0x80;
+/// Memory/accumulator width select (status bit 5).
+const MEMORY: u8 = 0x20;
+/// Index register width select (status bit 4).
+const INDEX: u8 = 0x10;
+
+/// Purpose of an effective address, which decides dummy cycles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Fetch operands only.
+    None,
+    /// The operand will be read.
+    Read,
+    /// The operand will be written.
+    Write,
+    /// The operand will be read, modified and written back.
+    Modify,
+    /// Control transfer.
+    Jump,
+    /// Control transfer that must save the return address first.
+    JumpSub,
+}
+
+impl Access {
+    /// Whether an operand fetch for this access leaves its value on the
+    /// data bus (reads, read-modify-writes and jumps do; stores do not).
+    pub(crate) fn updates_bus(self) -> bool {
+        matches!(self, Access::Read | Access::Modify | Access::Jump)
+    }
+
+    /// Whether indexed addressing always spends the extra cycle for this
+    /// access (stores and read-modify-writes do; reads only on page cross).
+    pub(crate) fn is_write(self) -> bool {
+        matches!(self, Access::Write | Access::Modify)
+    }
+}
+
+/// Deferred interrupt-flag update: clear the I flag at the next boundary.
+pub(crate) const IRQ_CLEAR: u8 = 1;
+/// Deferred interrupt-flag update: set the I flag at the next boundary.
+pub(crate) const IRQ_SET: u8 = 2;
+/// Deferred interrupt-flag update: raise the NMI line.
+pub(crate) const IRQ_TRIGGER_NMI: u8 = 4;
+
+/// 65C816 state. Cycle accounting is performed by the [`System`] the CPU
+/// runs against; the CPU only decides how many cycles each step consumes.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) struct Cpu {
+    pub a: u16,
+    pub x: u16,
+    pub y: u16,
+    pub sp: u16,
+    pub pc: u16,
+    pub pb: u8,
+    pub db: u8,
+    pub dp: u16,
+    pub p: u8,
+    pub e: bool,
+    pub waiting_for_interrupt: bool,
+    pub halted: bool,
+}
+
+impl Cpu {
+    /// Power-on state in emulation mode.
+    pub(crate) fn new() -> Self {
+        Self {
+            a: 0,
+            x: 0,
+            y: 0,
+            sp: 0,
+            pc: 0,
+            pb: 0,
+            db: 0,
+            dp: 0,
+            p: IRQ_DISABLE | MEMORY | INDEX,
+            e: true,
+            waiting_for_interrupt: false,
+            halted: false,
+        }
+    }
+
+    /// Restart from the reset vector as the front panel reset does: the
+    /// general registers keep their values, the stack pointer drops by
+    /// three and emulation mode is entered.
+    pub(crate) fn soft_reset(&mut self, sys: &mut System) {
+        self.waiting_for_interrupt = false;
+        self.halted = false;
+        sys.clock.irq_line = false;
+        sys.clock.nmi_pending = false;
+        sys.cpu_irq_changing = 0;
+        sys.cpu_mem_speed = crate::bus::SLOW;
+        self.soft_reset_common(sys);
+    }
+
+    /// Power-on register state, then the reset vector.
+    pub(crate) fn power_on(&mut self, sys: &mut System) {
+        self.a = 0;
+        self.x = 0;
+        self.y = 0;
+        self.soft_reset(sys);
+        self.sp = 0x01ff;
+        self.p = IRQ_DISABLE | MEMORY | INDEX;
+    }
+
+    fn soft_reset_common(&mut self, sys: &mut System) {
+        self.pb = 0;
+        self.dp = 0;
+        self.db = 0;
+        self.sp = self.sp & 0xff00 | self.sp.wrapping_sub(3) & 0xff;
+        self.p = IRQ_DISABLE | MEMORY | INDEX;
+        self.e = true;
+        let pc = sys.read_word(0x00fffc, Wrap::None);
+        sys.open_bus = (pc >> 8) as u8;
+        self.set_pc_base(sys, u32::from(pc));
+    }
+
+    /// True while accumulator and memory operands are 8-bit (M set).
+    pub(crate) fn m(&self) -> bool {
+        self.p & MEMORY != 0
+    }
+
+    /// True while the index registers are 8-bit (X set).
+    pub(crate) fn ix(&self) -> bool {
+        self.p & INDEX != 0
+    }
+
+    pub(crate) fn carry(&self) -> bool {
+        self.p & CARRY != 0
+    }
+
+    pub(crate) fn set_carry(&mut self, on: bool) {
+        if on {
+            self.p |= CARRY;
+        } else {
+            self.p &= !CARRY;
+        }
+    }
+
+    pub(crate) fn set_overflow(&mut self, on: bool) {
+        if on {
+            self.p |= OVERFLOW;
+        } else {
+            self.p &= !OVERFLOW;
+        }
+    }
+
+    pub(crate) fn set_zn8(&mut self, v: u8) {
+        self.p = (self.p & !(ZERO | NEGATIVE)) | (v & 0x80) | if v == 0 { ZERO } else { 0 };
+    }
+
+    pub(crate) fn set_zn16(&mut self, v: u16) {
+        self.p =
+            (self.p & !(ZERO | NEGATIVE)) | ((v >> 8) as u8 & 0x80) | if v == 0 { ZERO } else { 0 };
+    }
+
+    /// Point the program counter at `address` and refresh the fetch speed.
+    pub(crate) fn set_pc_base(&mut self, sys: &mut System, address: u32) {
+        self.pb = (address >> 16) as u8;
+        self.pc = address as u16;
+        sys.cpu_mem_speed = sys.speed(address);
+        sys.cpu_pc_base = address & 0x00ff_ffff;
+        sys.cpu_pc_window = sys.pc_window(address);
+    }
+
+    /// Apply the emulation-mode rules that follow a status load.
+    pub(crate) fn after_status_load(&mut self) {
+        if self.ix() {
+            self.x &= 0xff;
+            self.y &= 0xff;
+        }
+    }
+
+    /// Point the program counter at `pb:pc` after a jump within the bank.
+    #[inline(always)]
+    pub(crate) fn jump_in_bank(&mut self, sys: &mut System, pc: u16) {
+        let address = u32::from(self.pb) << 16 | u32::from(pc);
+        if sys.rom_operands.is_some() && (sys.cpu_pc_base ^ address) & 0xff_f000 == 0 {
+            // A relative branch within the same ROM mapping can keep the
+            // instruction window. Refresh the speed even on a window hit.
+            self.pc = pc;
+            sys.cpu_pc_base = address;
+            sys.cpu_mem_speed = sys.speed(address);
+        } else {
+            self.set_pc_base(sys, address);
+        }
+    }
+
+    pub(crate) fn push_byte(&mut self, sys: &mut System, value: u8) {
+        let address = u32::from(self.sp);
+        sys.write(value, address);
+        self.sp = self.sp.wrapping_sub(1);
+    }
+
+    pub(crate) fn push_byte_emu(&mut self, sys: &mut System, value: u8) {
+        sys.write(value, u32::from(self.sp));
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_sub(1) & 0xff;
+    }
+
+    /// Word push: the low byte goes to `S-1` and the high byte to `S`,
+    /// then the pointer drops by two.
+    pub(crate) fn push_word(&mut self, sys: &mut System, value: u16) {
+        let address = u32::from(self.sp.wrapping_sub(1));
+        sys.write_word(value, address, Wrap::Bank);
+        self.sp = self.sp.wrapping_sub(2);
+    }
+
+    /// 6502-style word push: the low byte is popped to `S-1` (page
+    /// wrapped), the high byte lands at `S`, and the pointer drops by two.
+    pub(crate) fn push_word_emu(&mut self, sys: &mut System, value: u16) {
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_sub(1) & 0xff;
+        sys.write_word(value, u32::from(self.sp), Wrap::Page);
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_sub(1) & 0xff;
+    }
+
+    pub(crate) fn pull_byte(&mut self, sys: &mut System) -> u8 {
+        self.sp = self.sp.wrapping_add(1);
+        sys.read(u32::from(self.sp))
+    }
+
+    pub(crate) fn pull_byte_emu(&mut self, sys: &mut System) -> u8 {
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_add(1) & 0xff;
+        sys.read(u32::from(self.sp))
+    }
+
+    pub(crate) fn pull_word(&mut self, sys: &mut System) -> u16 {
+        let value = sys.read_word(u32::from(self.sp.wrapping_add(1)), Wrap::Bank);
+        self.sp = self.sp.wrapping_add(2);
+        value
+    }
+
+    pub(crate) fn pull_word_emu(&mut self, sys: &mut System) -> u16 {
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_add(1) & 0xff;
+        let value = sys.read_word(u32::from(self.sp), Wrap::Page);
+        self.sp = (self.sp & 0xff00) | self.sp.wrapping_add(1) & 0xff;
+        value
+    }
+
+    fn check_irq_change(&mut self, sys: &mut System) {
+        let changing = sys.cpu_irq_changing;
+        if changing == 0 {
+            return;
+        }
+        if changing & IRQ_TRIGGER_NMI != 0 {
+            sys.clock.nmi_pending = true;
+            sys.clock.nmi_trigger_pos = sys.clock.cycles + 6;
+        }
+        if changing & IRQ_CLEAR != 0 {
+            self.p &= !IRQ_DISABLE;
+        } else if changing & IRQ_SET != 0 {
+            self.p |= IRQ_DISABLE;
+        }
+        sys.cpu_irq_changing = 0;
+    }
+
+    /// Execute instructions until the scheduler ends the frame, the CPU
+    /// halts, or `budget` master clocks have been consumed. An interrupt
+    /// whose trigger position has been reached is entered before the frame
+    /// boundary is honoured, so its stack pushes belong to the ending frame.
+    #[inline]
+    pub(crate) fn run(&mut self, sys: &mut System, budget: u64) {
+        let start = sys.clock.absolute;
+        loop {
+            if sys.clock.irq_line
+                || sys.clock.cycles >= sys.clock.next_irq_timer
+                || sys.clock.nmi_pending
+                || sys.cpu_irq_changing != 0
+            {
+                self.poll_interrupts(sys);
+            }
+            if sys.clock.frame_end || self.halted || sys.clock.absolute - start >= budget {
+                break;
+            }
+            #[cfg(not(feature = "trace"))]
+            let pc = self.pc;
+            let opcode = self.fetch_opcode(sys);
+            // The high byte of the prefetch is two bytes ahead. Only
+            // inspect a potential index update if that's ADC immediate.
+            #[cfg(not(feature = "trace"))]
+            if matches!(sys.rom_operands, Some(0x6900..=0x69ff))
+                && self.try_index_add(
+                    sys,
+                    opcode,
+                    budget.saturating_sub(sys.clock.absolute - start),
+                )
+            {
+                continue;
+            }
+            #[cfg(feature = "trace")]
+            if sys.cycles_log() {
+                println!(
+                    "F {opcode:02x} cyc={}",
+                    sys.clock.cycles - sys.cpu_mem_speed
+                );
+            }
+            self.pc = self.pc.wrapping_add(1);
+            sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(self.pc);
+            crate::trace::opcode(
+                self,
+                (sys.clock.absolute, sys.clock.v, sys.clock.cycles),
+                opcode,
+            );
+            table::execute(self, sys, opcode);
+            #[cfg(not(feature = "trace"))]
+            if opcode == 0xcb
+                || (matches!(opcode, 0xd0 | 0xf0)
+                    && matches!(pc.wrapping_sub(self.pc), 2 | 3)
+                    && !self.waiting_for_interrupt)
+            {
+                self.skip_wait(sys, budget.saturating_sub(sys.clock.absolute - start));
+            }
+        }
+    }
+
+    /// Clocks available for an uninterrupted batch, strictly before the
+    /// first scheduler or interrupt deadline.
+    #[cfg(not(feature = "trace"))]
+    fn batch_budget(sys: &System, remaining: u64) -> i32 {
+        let clock = &sys.clock;
+        if clock.frame_end
+            || clock.irq_line
+            || sys.cpu_irq_changing != 0
+            || sys.slow_fetch
+            || sys.dma_active()
+        {
+            return 0;
+        }
+        let mut deadline = clock.next_event.min(clock.next_irq_timer);
+        if clock.nmi_pending {
+            deadline = deadline.min(clock.nmi_trigger_pos);
+        }
+        let before_event = (deadline - clock.cycles - 1).max(0) as u64;
+        remaining.min(before_event) as i32
+    }
+
+    /// Fold CLC; TXA/TYA; ADC #stride; TAX/TAY (or CLC after the
+    /// transfer). The first opcode fetch has already been charged. Only
+    /// register operations and immutable ROM fetches can be combined.
+    #[cfg(not(feature = "trace"))]
+    fn try_index_add(&mut self, sys: &mut System, opcode: u8, remaining: u64) -> bool {
+        let Some([second, 0x69]) = sys.rom_operands.map(u16::to_le_bytes) else {
+            return false;
+        };
+        let x = match (opcode, second) {
+            (0x18, 0x8a) | (0x8a, 0x18) => true,
+            (0x18, 0x98) | (0x98, 0x18) => false,
+            _ => return false,
+        };
+        let length = if self.m() { 5 } else { 6 };
+        // Require even the last opcode's four-byte prefetch to be fast.
+        if (self.pc & 0xfff) + length > 0xffc {
+            return false;
+        }
+        let Some(crate::system::PcWindow::Rom(base)) = sys.cpu_pc_window else {
+            return false;
+        };
+        let start = (base + i64::from(self.pc)) as usize;
+        let Some(code) = sys.cart.rom().get(start..start + usize::from(length) + 3) else {
+            return false;
+        };
+        let last = usize::from(length - 1);
+        let transfer = if x { 0xaa } else { 0xa8 };
+        if code[last] != transfer {
+            return false;
+        }
+        // Three implied internal cycles plus all remaining fetches.
+        let clocks = 3 * 6 + i32::from(length - 1) * sys.cpu_mem_speed;
+        if Self::batch_budget(sys, remaining) < clocks {
+            return false;
+        }
+        let stride = if self.m() {
+            u16::from(code[3])
+        } else {
+            u16::from_le_bytes([code[3], code[4]])
+        };
+        self.set_carry(false);
+        ops_implied::to_a(self, if x { self.x } else { self.y });
+        ops::adc(self, stride);
+        if x {
+            ops_implied::to_x(self, self.a);
+        } else {
+            ops_implied::to_y(self, self.a);
+        }
+        self.pc += length;
+        sys.cpu_pc_base = u32::from(self.pb) << 16 | u32::from(self.pc);
+        sys.open_bus = code[last - 1];
+        sys.rom_operands = Some(u16::from_le_bytes([code[last + 1], code[last + 2]]));
+        sys.tick_unchecked(clocks);
+        true
+    }
+
+    /// Fetch the next opcode and choose the fast or slow operand path
+    /// for the instruction. A windowed opcode fetch defers events. Near
+    /// a 4 KiB boundary, check whether the operands need bus accesses.
+    #[inline]
+    fn fetch_opcode(&mut self, sys: &mut System) -> u8 {
+        if self.pc & 0xfff < 0xffc
+            && let Some(crate::system::PcWindow::Rom(base)) = sys.cpu_pc_window
+            && let Some(bytes) = sys
+                .cart
+                .rom()
+                .get((base + i64::from(self.pc)) as usize..)
+                .and_then(|rom| rom.first_chunk::<4>())
+        {
+            let word = u32::from_le_bytes(*bytes);
+            sys.rom_operands = Some((word >> 8) as u16);
+            sys.tick_unchecked(sys.cpu_mem_speed);
+            sys.slow_fetch = false;
+            return word as u8;
+        }
+        sys.rom_operands = None;
+        self.fetch_uncached(sys)
+    }
+
+    #[inline(never)]
+    fn fetch_uncached(&mut self, sys: &mut System) -> u8 {
+        let address = u32::from(self.pb) << 16 | u32::from(self.pc);
+        let Some(old_window) = sys.cpu_pc_window else {
+            let opcode = sys.read_instruction(address);
+            sys.open_bus = opcode;
+            sys.slow_fetch = true;
+            return opcode;
+        };
+        sys.tick_unchecked(sys.cpu_mem_speed);
+        let opcode = sys.window_read(old_window, self.pc);
+        sys.slow_fetch = false;
+        // Only the last four bytes can reach the next mapping block.
+        let offset = self.pc & 0x0fff;
+        if offset >= 0xffc {
+            let length = table::op_length(opcode, !self.e && self.m(), !self.e && self.ix());
+            if offset + u16::from(length) < 0x1000 {
+                return opcode;
+            }
+            let ahead = u32::from(self.pb) << 16 | u32::from(self.pc.wrapping_add(4));
+            let new_window = sys.pc_window(ahead);
+            sys.cpu_pc_window = new_window;
+            if new_window != Some(old_window) || self.pc & 0xf000 == 0xf000 {
+                sys.slow_fetch = true;
+            }
+        }
+        opcode
+    }
+
+    #[cold]
+    fn poll_interrupts(&mut self, sys: &mut System) {
+        if sys.clock.nmi_pending && sys.clock.nmi_trigger_pos <= sys.clock.cycles {
+            sys.clock.nmi_pending = false;
+            sys.clock.nmi_trigger_pos = crate::clock::NO_NMI;
+            self.wake(sys);
+            self.check_irq_change(sys);
+            ops_implied::interrupt(self, sys, true);
+        }
+        if sys.clock.cycles >= sys.clock.next_irq_timer {
+            sys.update_irq_positions(false);
+            sys.clock.irq_line = true;
+        }
+        if sys.clock.irq_line {
+            self.wake(sys);
+            if self.p & IRQ_DISABLE == 0 {
+                self.check_irq_change(sys);
+                ops_implied::interrupt(self, sys, false);
+            }
+        }
+        self.check_irq_change(sys);
+    }
+
+    /// Leave WAI: the program counter is restored and the wake-up cycles
+    /// are charged before the interrupt entry.
+    fn wake(&mut self, sys: &mut System) {
+        if !self.waiting_for_interrupt {
+            return;
+        }
+        self.waiting_for_interrupt = false;
+        self.pc = self.pc.wrapping_add(1);
+        sys.tick(12 + 2);
+    }
+}

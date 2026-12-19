@@ -1,0 +1,828 @@
+//! Register-level behaviour of the CPU against the documented 65C816
+//! semantics the reference implements.
+
+use super::{CARRY, Cpu, DECIMAL, INDEX, IRQ_DISABLE, MEMORY, NEGATIVE, OVERFLOW, ZERO};
+use crate::cpu::{ops, ops_implied, table};
+use crate::system::System;
+
+/// A powered-on machine with a minimal 32 KiB LoROM cartridge holding
+/// `image`.
+fn machine_with(image: [u8; 0x8000]) -> (Cpu, System) {
+    let cart = crate::cart::Cartridge::load(&image).unwrap();
+    let mut sys = System::new(cart);
+    sys.power_on();
+    let mut cpu = Cpu::new();
+    cpu.power_on(&mut sys);
+    (cpu, sys)
+}
+
+fn machine() -> (Cpu, System) {
+    machine_with([0u8; 0x8000])
+}
+
+/// Place code in Work RAM at the bank-zero base, point the CPU at it and
+/// execute exactly that code.
+fn run(code: &[u8]) -> (Cpu, System) {
+    let (mut cpu, mut sys) = machine();
+    sys.wram[..code.len()].copy_from_slice(code);
+    cpu.pb = 0;
+    cpu.pc = 0;
+    cpu.set_pc_base(&mut sys, 0);
+    while usize::from(cpu.pc) < code.len() {
+        let opcode = cpu.fetch_opcode(&mut sys);
+        cpu.pc = cpu.pc.wrapping_add(1);
+        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
+        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    }
+    (cpu, sys)
+}
+
+#[test]
+fn emulation_mode_stack_round_trips_bytes_and_words() {
+    let (mut cpu, mut sys) = machine();
+    assert!(cpu.e);
+    assert_eq!(cpu.sp, 0x01ff);
+    cpu.push_byte_emu(&mut sys, 0x11);
+    cpu.push_byte_emu(&mut sys, 0x22);
+    assert_eq!(cpu.sp, 0x01fd);
+    assert_eq!(cpu.pull_byte_emu(&mut sys), 0x22);
+    assert_eq!(cpu.pull_byte_emu(&mut sys), 0x11);
+    assert_eq!(cpu.sp, 0x01ff);
+
+    cpu.push_word_emu(&mut sys, 0xbbee);
+    cpu.push_word_emu(&mut sys, 0xccdd);
+    assert_eq!(cpu.sp, 0x01fb);
+    assert_eq!(cpu.pull_word_emu(&mut sys), 0xccdd);
+    assert_eq!(cpu.pull_word_emu(&mut sys), 0xbbee);
+    assert_eq!(cpu.sp, 0x01ff);
+
+    // The low byte lands at S-1, the high byte at S, in page one.
+    cpu.sp = 0x0101;
+    cpu.push_word_emu(&mut sys, 0xabcd);
+    assert_eq!(cpu.sp, 0x01ff);
+    assert_eq!(sys.wram[0x100], 0xcd);
+    assert_eq!(sys.wram[0x101], 0xab);
+    assert_eq!(cpu.pull_word_emu(&mut sys), 0xabcd);
+}
+
+#[test]
+fn native_stack_round_trips_bytes_and_words() {
+    let (mut cpu, mut sys) = machine();
+    cpu.e = false;
+    cpu.sp = 0x01ff;
+    cpu.push_byte(&mut sys, 0x11);
+    cpu.push_byte(&mut sys, 0x22);
+    assert_eq!(cpu.pull_byte(&mut sys), 0x22);
+    assert_eq!(cpu.pull_byte(&mut sys), 0x11);
+    cpu.push_word(&mut sys, 0xbbee);
+    cpu.push_word(&mut sys, 0xccdd);
+    assert_eq!(cpu.sp, 0x01fb);
+    assert_eq!(cpu.pull_word(&mut sys), 0xccdd);
+    assert_eq!(cpu.pull_word(&mut sys), 0xbbee);
+    assert_eq!(cpu.sp, 0x01ff);
+}
+
+#[test]
+fn index_registers_step_by_their_width() {
+    // Native mode, REP #$10 selects 16-bit X: $00FF steps into the high byte.
+    let (cpu, _) = run(&[0x18, 0xfb, 0xc2, 0x10, 0xa2, 0xff, 0x00, 0xe8]);
+    assert!(!cpu.e);
+    assert_eq!(cpu.x, 0x0100);
+    assert_eq!(cpu.p & NEGATIVE, 0);
+    assert_eq!(cpu.p & ZERO, 0);
+
+    // DEX with 16-bit X: $0000 wraps to $FFFF.
+    let (cpu, _) = run(&[0x18, 0xfb, 0xc2, 0x10, 0xca]);
+    assert_eq!(cpu.x, 0xffff);
+    assert_eq!(cpu.p & NEGATIVE, NEGATIVE);
+
+    // INY with 8-bit Y (X=1) wraps within the low byte and keeps the high byte.
+    let (cpu, _) = run(&[0x18, 0xfb, 0xe2, 0x10, 0xa0, 0xff, 0xc8]);
+    assert_eq!(cpu.y, 0x0000);
+    assert_eq!(cpu.p & ZERO, ZERO);
+}
+
+#[test]
+fn rotations_shift_in_the_incoming_carry() {
+    // SEC; LDA #2; ROR A -> $81 with the carry cleared by the old bit 0.
+    let (cpu, _) = run(&[0x38, 0xa9, 0x02, 0x6a]);
+    assert_eq!(cpu.a & 0xff, 0x81);
+    assert!(!cpu.carry());
+    assert_eq!(cpu.p & NEGATIVE, NEGATIVE);
+
+    // CLC; LDA #$80; ROL A -> $00 with the carry set.
+    let (cpu, _) = run(&[0x18, 0xa9, 0x80, 0x2a]);
+    assert_eq!(cpu.a & 0xff, 0x00);
+    assert!(cpu.carry());
+    assert_eq!(cpu.p & ZERO, ZERO);
+
+    // SEC; LDA #$40; ROL A -> $81.
+    let (cpu, _) = run(&[0x38, 0xa9, 0x40, 0x2a]);
+    assert_eq!(cpu.a & 0xff, 0x81);
+    assert!(!cpu.carry());
+}
+
+#[test]
+fn memory_rotations_use_the_incoming_carry() {
+    let (mut cpu, _) = machine();
+    assert!(cpu.m());
+    cpu.set_carry(true);
+    assert_eq!(ops::ror(&mut cpu, 0x0002), 0x0081);
+    assert!(!cpu.carry());
+    cpu.set_carry(false);
+    assert_eq!(ops::rol(&mut cpu, 0x0080), 0x0000);
+    assert!(cpu.carry());
+    cpu.set_carry(true);
+    assert_eq!(ops::rol(&mut cpu, 0x0001), 0x0003);
+    assert!(!cpu.carry());
+    // 16-bit memory operands rotate across the whole word.
+    cpu.p &= !super::MEMORY;
+    cpu.set_carry(false);
+    assert_eq!(ops::ror(&mut cpu, 0x0002), 0x0001);
+    assert!(!cpu.carry());
+    cpu.set_carry(true);
+    assert_eq!(ops::rol(&mut cpu, 0x8001), 0x0003);
+    assert!(cpu.carry());
+}
+
+#[test]
+fn index_opcodes_fetch_operands_by_index_width() {
+    // Native mode, 8-bit A (M=1), 16-bit X (X=0): LDX # reads a word.
+    let (cpu, _) = run(&[0x18, 0xfb, 0xc2, 0x10, 0xa2, 0x34, 0x12]);
+    assert_eq!(cpu.x, 0x1234);
+    assert_eq!(cpu.pc, 7);
+
+    // 16-bit A (M=0), 8-bit X (X=1): LDX # reads a byte, LDA # a word.
+    let (cpu, _) = run(&[
+        0x18, 0xfb, 0xc2, 0x20, 0xe2, 0x10, 0xa2, 0x34, 0xa9, 0x78, 0x56,
+    ]);
+    assert_eq!(cpu.x, 0x0034);
+    assert_eq!(cpu.a, 0x5678);
+    assert_eq!(cpu.pc, 11);
+}
+
+#[test]
+fn stores_use_the_index_width() {
+    // Native mode, 16-bit X: STX abs writes both bytes of X = $5678.
+    let (cpu, sys) = run(&[0x18, 0xfb, 0xc2, 0x10, 0xa2, 0x78, 0x56, 0x8e, 0x00, 0x10]);
+    assert_eq!(cpu.x, 0x5678);
+    assert_eq!(&sys.wram[0x1000..0x1002], &[0x78, 0x56]);
+
+    // 8-bit X: STX abs writes the low byte only.
+    let (_, sys) = run(&[0x18, 0xfb, 0xe2, 0x10, 0xa2, 0x78, 0x8e, 0x00, 0x10]);
+    assert_eq!(&sys.wram[0x1000..0x1002], &[0x78, 0x55]);
+}
+
+#[test]
+fn decimal_mode_adjusts_adc_and_sbc() {
+    // SED; LDA #$45; CLC; ADC #$38 -> $83, no carry.
+    let (cpu, _) = run(&[0xf8, 0x18, 0xa9, 0x45, 0x69, 0x38]);
+    assert_eq!(cpu.a & 0xff, 0x83);
+    assert!(!cpu.carry());
+    assert_eq!(cpu.p & DECIMAL, DECIMAL);
+
+    // SEC; SBC #$27 -> $56.
+    let (cpu, _) = run(&[0xf8, 0x18, 0xa9, 0x45, 0x69, 0x38, 0x38, 0xe9, 0x27]);
+    assert_eq!(cpu.a & 0xff, 0x56);
+    assert!(cpu.carry());
+}
+
+#[test]
+fn interrupts_push_the_return_address_and_enter_the_vector() {
+    // The IRQ vector at $FFEE sits in the upper half of LoROM bank zero.
+    let mut image = [0u8; 0x8000];
+    image[0x7fee..0x7ff0].copy_from_slice(&[0xcd, 0xab]);
+    let (mut cpu, mut sys) = machine_with(image);
+    // Native mode with IRQs enabled.
+    cpu.e = false;
+    cpu.p &= !(MEMORY | INDEX | IRQ_DISABLE);
+    cpu.pb = 0;
+    cpu.pc = 0x1234;
+    cpu.set_pc_base(&mut sys, 0x1234);
+    cpu.sp = 0x01ff;
+    ops_implied::interrupt(&mut cpu, &mut sys, false);
+    assert_eq!(cpu.pc, 0xabcd);
+    assert!(cpu.p & IRQ_DISABLE != 0);
+    assert_eq!(cpu.sp, 0x01fb);
+    // Program bank, return address high then low, then the status.
+    assert_eq!(&sys.wram[0x1fc..0x200], &[0, 0x34, 0x12, 0x00]);
+    // The pushed status is the old value with the decimal flag cleared.
+    let flags = sys.wram[0x1fc];
+    assert_eq!(flags & (MEMORY | INDEX | DECIMAL), 0);
+}
+
+#[test]
+fn pulls_and_pushes_update_flags() {
+    // PLA sets Z/N from the pulled byte; PLP restores the flags.
+    let (cpu, _) = run(&[0x18, 0xa9, 0x80, 0x48, 0xa9, 0x00, 0x68]);
+    assert_eq!(cpu.a & 0xff, 0x80);
+    assert_eq!(cpu.p & NEGATIVE, NEGATIVE);
+    assert_eq!(cpu.p & ZERO, 0);
+    assert_eq!(cpu.p & OVERFLOW, 0);
+}
+
+#[test]
+fn carry_flag_is_pushed_in_the_status_byte() {
+    let (_, sys) = run(&[0x18, 0x08, 0x38, 0x08]);
+    assert_eq!(sys.wram[0x1ff] & CARRY, 0);
+    assert_eq!(sys.wram[0x1fe] & CARRY, CARRY);
+}
+
+#[test]
+fn tsc_copies_the_stack_pointer_and_sets_flags() {
+    // TSC loads all 16 bits of S into A, even with 8-bit memory, and
+    // sets N and Z from the 16-bit value.
+    let (cpu, _) = run(&[0xa9, 0x00, 0x1b, 0x3b]);
+    assert_eq!(cpu.a, 0x0100);
+    assert_eq!(cpu.p & (NEGATIVE | ZERO), 0);
+
+    // Only a native-mode stack can reach zero or a negative value.
+    let (cpu, _) = run(&[0x18, 0xfb, 0xc2, 0x30, 0xa9, 0x00, 0x00, 0x1b, 0x3b]);
+    assert_eq!(cpu.a, 0x0000);
+    assert_eq!(cpu.p & ZERO, ZERO);
+
+    let (cpu, _) = run(&[0x18, 0xfb, 0xc2, 0x30, 0xa9, 0x00, 0x80, 0x1b, 0x3b]);
+    assert_eq!(cpu.a, 0x8000);
+    assert_eq!(cpu.p & NEGATIVE, NEGATIVE);
+}
+
+#[test]
+fn long_indirect_reads_a_single_bank_byte() {
+    // LDA [dp],Y costs the opcode fetch, the direct byte, the pointer
+    // word, one bank byte and the data read: six slow bus accesses.
+    let (mut cpu, mut sys) = machine();
+    let start = sys.clock.absolute;
+    sys.wram[..2].copy_from_slice(&[0xb7, 0x10]);
+    cpu.pb = 0;
+    cpu.pc = 0;
+    cpu.set_pc_base(&mut sys, 0);
+    let opcode = cpu.fetch_opcode(&mut sys);
+    cpu.pc = cpu.pc.wrapping_add(1);
+    sys.cpu_pc_base = 1;
+    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    assert_eq!(sys.clock.absolute - start, 6 * crate::bus::SLOW as u64);
+}
+
+#[test]
+fn jml_long_charges_only_the_operand_fetches() {
+    // JML adds no internal cycle beyond its three operand bytes.
+    let (mut cpu, mut sys) = machine();
+    let start = sys.clock.absolute;
+    sys.wram[..4].copy_from_slice(&[0x5c, 0x10, 0x00, 0x00]);
+    cpu.pb = 0;
+    cpu.pc = 0;
+    cpu.set_pc_base(&mut sys, 0);
+    let opcode = cpu.fetch_opcode(&mut sys);
+    cpu.pc = cpu.pc.wrapping_add(1);
+    sys.cpu_pc_base = 1;
+    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    assert_eq!(cpu.pb, 0);
+    assert_eq!(cpu.pc, 0x0010);
+    assert_eq!(sys.clock.absolute - start, 4 * crate::bus::SLOW as u64);
+}
+
+#[test]
+fn word_stores_write_the_low_byte_first() {
+    // Forced blank lets the write through. A 16-bit store to $2118 with
+    // word increment lands as one VRAM word; writing the high byte first
+    // would split it across two words.
+    let (_, sys) = run(&[
+        0xa9, 0x80, 0x8d, 0x00, 0x21, 0xa9, 0x80, 0x8d, 0x15, 0x21, 0xa9, 0x00, 0x8d, 0x16, 0x21,
+        0xa9, 0x10, 0x8d, 0x17, 0x21, 0x18, 0xfb, 0xc2, 0x20, 0xa9, 0x34, 0x12, 0x8d, 0x18, 0x21,
+    ]);
+    assert_eq!(&sys.ppu.vram[0x2000..0x2004], &[0x34, 0x12, 0x00, 0x00]);
+}
+
+#[test]
+fn stack_relative_operand_reads_the_stack() {
+    // Native mode, 16-bit registers: PHA pushes $1234, then
+    // ADC $01,S adds the word at S+1, which is that pushed value.
+    let (cpu, _) = run(&[
+        0x18, 0xfb, 0xc2, 0x30, 0xa9, 0x34, 0x12, 0x48, 0xa9, 0x04, 0x00, 0x18, 0x63, 0x01,
+    ]);
+    assert_eq!(cpu.a, 0x1238);
+
+    // STA $03,S stores above the stack pointer without moving it.
+    let (cpu, sys) = run(&[0x18, 0xfb, 0xc2, 0x30, 0xa9, 0xab, 0xcd, 0x83, 0x03]);
+    assert_eq!(cpu.sp, 0x01ff);
+    assert_eq!(&sys.wram[0x202..0x204], &[0xab, 0xcd]);
+}
+
+#[test]
+fn direct_indirect_operand_is_a_bank_pointer() {
+    // ROM byte at $00:8000 and the Work RAM byte the same offset would
+    // reach through bank $7F.
+    let mut image = [0u8; 0x8000];
+    image[0] = 0x42;
+    let (mut cpu, mut sys) = machine_with(image);
+    sys.wram[0x1_8000..0x1_8002].copy_from_slice(&[0x99, 0x00]);
+    // Pointer $8000 in bank $7F at direct page $10, data bank $00.
+    sys.wram[0x10..0x13].copy_from_slice(&[0x00, 0x80, 0x7f]);
+    cpu.e = false;
+    cpu.p &= !(MEMORY | INDEX);
+    cpu.db = 0;
+    cpu.a = 0;
+    sys.wram[..6].copy_from_slice(&[0x18, 0x67, 0x10, 0x18, 0xb7, 0x10]);
+    cpu.pb = 0;
+    cpu.pc = 0;
+    cpu.set_pc_base(&mut sys, 0);
+    for _ in 0..3 {
+        let opcode = cpu.fetch_opcode(&mut sys);
+        cpu.pc = cpu.pc.wrapping_add(1);
+        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
+        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    }
+    // ADC [$10] reads the 24-bit pointer: $7F:8000 is Work RAM.
+    assert_eq!(cpu.a, 0x99);
+    let opcode = cpu.fetch_opcode(&mut sys);
+    cpu.pc = cpu.pc.wrapping_add(1);
+    sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
+    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    // LDA [$10],Y reads 24 bits as well.
+    assert_eq!(cpu.a, 0x99);
+}
+
+#[test]
+fn column_opcodes_bind_every_addressing_mode() {
+    // The $x3 column is stack relative, $x7 a 24-bit pointer on the
+    // direct page, $x13 stack relative indirect indexed and $x17 long
+    // indirect indexed: none share an implementation.
+    type Inst = fn(&mut Cpu, &mut System);
+    let groups: [(usize, Inst, Inst); 8] = [
+        (0x00, ops::ora_s, ops::ora_dil),
+        (0x20, ops::and_s, ops::and_dil),
+        (0x40, ops::eor_s, ops::eor_dil),
+        (0x60, ops::adc_s, ops::adc_dil),
+        (0x80, ops::sta_s, ops::sta_dil),
+        (0xa0, ops::lda_s, ops::lda_dil),
+        (0xc0, ops::cmp_s, ops::cmp_dil),
+        (0xe0, ops::sbc_s, ops::sbc_dil),
+    ];
+    for (base, stack_relative, direct_indirect) in groups {
+        assert!(std::ptr::fn_addr_eq(
+            table::TABLE[base + 0x3],
+            stack_relative
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            table::TABLE[base + 0x7],
+            direct_indirect
+        ));
+        for other in [base + 0x1, base + 0x13, base + 0x15, base + 0x17] {
+            assert!(
+                !std::ptr::fn_addr_eq(table::TABLE[base + 0x3], table::TABLE[other]),
+                "{other:02x} shares the stack relative handler"
+            );
+            assert!(
+                !std::ptr::fn_addr_eq(table::TABLE[base + 0x7], table::TABLE[other]),
+                "{other:02x} shares the direct indirect handler"
+            );
+        }
+    }
+}
+
+/// Run `code` from Work RAM at `pc` after `setup` has prepared the
+/// processor and the machine.
+fn run_at(pc: usize, setup: impl FnOnce(&mut Cpu, &mut System), code: &[u8]) -> (Cpu, System) {
+    let (mut cpu, mut sys) = machine();
+    setup(&mut cpu, &mut sys);
+    sys.wram[pc..pc + code.len()].copy_from_slice(code);
+    cpu.pb = 0;
+    cpu.pc = pc as u16;
+    cpu.set_pc_base(&mut sys, pc as u32);
+    while usize::from(cpu.pc) < pc + code.len() {
+        let opcode = cpu.fetch_opcode(&mut sys);
+        cpu.pc = cpu.pc.wrapping_add(1);
+        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
+        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    }
+    (cpu, sys)
+}
+
+#[test]
+fn native_jsr_pushes_the_return_address_with_a_16_bit_stack_pointer() {
+    // Native mode with S = $0200: the return address lands in $01FF/$0200
+    // and S becomes $01FE rather than wrapping inside page two.
+    let (cpu, sys) = run_at(
+        0x100,
+        |cpu, _| {
+            cpu.e = false;
+            cpu.sp = 0x0200;
+        },
+        &[0x20, 0x00, 0x12],
+    );
+    assert_eq!(cpu.sp, 0x01fe);
+    assert_eq!(&sys.wram[0x1ff..0x201], &[0x02, 0x01]);
+    assert_eq!(cpu.pc, 0x1200);
+}
+
+#[test]
+fn native_rts_pulls_the_return_address_with_a_16_bit_stack_pointer() {
+    let (cpu, _) = run_at(
+        0x100,
+        |cpu, sys| {
+            cpu.e = false;
+            cpu.sp = 0x01fe;
+            sys.wram[0x1ff] = 0x02;
+            sys.wram[0x200] = 0x01;
+        },
+        &[0x60],
+    );
+    assert_eq!(cpu.sp, 0x0200);
+    assert_eq!(cpu.pc, 0x0103);
+}
+
+#[test]
+fn block_moves_step_sixteen_bit_indexes_across_pages() {
+    // Native mode, 16-bit registers: MVN copies 32 bytes from $7E:02F0
+    // to $7E:03F0, crossing the page boundary in the source and the
+    // destination.
+    let (cpu, sys) = run_at(
+        0,
+        |_, sys| {
+            for i in 0..32u8 {
+                sys.wram[0x2f0 + usize::from(i)] = i + 1;
+            }
+        },
+        &[
+            0x18, 0xfb, 0xc2, 0x30, 0xa2, 0xf0, 0x02, 0xa0, 0xf0, 0x03, 0xa9, 0x1f, 0x00, 0x54,
+            0x7e, 0x7e,
+        ],
+    );
+    let copied: Vec<u8> = (1..=32).collect();
+    assert_eq!(&sys.wram[0x3f0..0x410], copied.as_slice());
+    assert_eq!((cpu.x, cpu.y, cpu.a), (0x0310, 0x0410, 0xffff));
+}
+
+#[test]
+fn block_moves_step_eight_bit_indexes_within_the_page() {
+    // With 8-bit indexes only the low bytes step, so the copy wraps from
+    // $xxFF back to $xx00 in the source and the destination.
+    let (cpu, sys) = run_at(
+        0x200,
+        |_, sys| {
+            for i in 0..16u8 {
+                sys.wram[0xf0 + usize::from(i)] = i + 1;
+                sys.wram[usize::from(i)] = i + 17;
+            }
+        },
+        &[
+            0x18, 0xfb, 0xc2, 0x20, 0xe2, 0x10, 0xa2, 0xf0, 0xa0, 0xf0, 0xa9, 0x1f, 0x00, 0x54,
+            0x7f, 0x7e,
+        ],
+    );
+    let first: Vec<u8> = (1..=16).collect();
+    let second: Vec<u8> = (17..=32).collect();
+    assert_eq!(&sys.wram[0x1_00f0..0x1_0100], first.as_slice());
+    assert_eq!(&sys.wram[0x1_0000..0x1_0010], second.as_slice());
+    assert_eq!((cpu.x, cpu.y, cpu.a), (0x0010, 0x0010, 0xffff));
+}
+
+#[test]
+fn direct_page_penalty_and_wraps_follow_the_low_byte_of_d() {
+    // STY $10 through a direct page whose low byte is clear, such as
+    // the $2100 Turtles in Time selects, costs the same as with D = 0 in
+    // the same region; setting that low byte adds one cycle.
+    let cost = |dp: u16| {
+        let (_, sys) = run_at(0x100, |cpu, _| cpu.dp = dp, &[0x84, 0x10]);
+        sys.clock.cycles
+    };
+    assert_eq!(cost(0x2101), cost(0x2100) + 6);
+    assert_eq!(cost(0x2001), cost(0x2000) + 6);
+    assert_eq!(cost(0x0001), cost(0x0000) + 6);
+
+    // In emulation mode, d,X and (d),Y wrap within the page only while
+    // that low byte is clear.
+    let load = |dp: u16, code: &[u8], setup: &dyn Fn(&mut System)| -> (Cpu, System) {
+        run_at(
+            0x100,
+            |cpu, sys| {
+                cpu.dp = dp;
+                cpu.x = 0xe8;
+                setup(sys);
+            },
+            code,
+        )
+    };
+    let fill = |sys: &mut System| {
+        sys.wram[0x1ff8] = 0x3c;
+        sys.wram[0x1ff9] = 0xa5;
+        sys.wram[0x0fff] = 0x34;
+        sys.wram[0x0f00] = 0x12;
+        sys.wram[0x1000] = 0x11;
+        sys.wram[0x1234] = 0xc7;
+        sys.wram[0x1134] = 0x99;
+    };
+    // LDA $10,X
+    assert_eq!(load(0x1f00, &[0xb5, 0x10], &fill).0.a, 0x3c);
+    assert_eq!(load(0x1f01, &[0xb5, 0x10], &fill).0.a, 0xa5);
+    // LDA ($ff),Y and ($fe),Y with Y = 0
+    assert_eq!(load(0x0f00, &[0xb1, 0xff], &fill).0.a, 0xc7);
+    assert_eq!(load(0x0f01, &[0xb1, 0xfe], &fill).0.a, 0x99);
+}
+
+fn wait_machine(address: u32, code: &[u8]) -> (Cpu, System) {
+    let mut rom = [0; 0x8000];
+    let start = address as usize & 0x7fff;
+    rom[start..start + code.len()].copy_from_slice(code);
+    // Interrupt vectors lead to a stop, making entry timing observable.
+    rom[0x2000] = 0xdb;
+    for vector in [0x7fea, 0x7fee, 0x7ffa, 0x7ffe] {
+        rom[vector..vector + 2].copy_from_slice(&0xa000u16.to_le_bytes());
+    }
+    let (mut cpu, mut sys) = machine_with(rom);
+    sys.fast_rom = crate::bus::FAST;
+    cpu.set_pc_base(&mut sys, address);
+    cpu.a = 0xabcd;
+    (cpu, sys)
+}
+
+/// A one-clock budget always retires at most one instruction. Compare
+/// batches with that path, including latches, stack writes and deadlines.
+fn check_batch(address: u32, code: &[u8], setup: impl Fn(&mut Cpu, &mut System), budgets: &[u64]) {
+    let (mut cpu, mut sys) = wait_machine(address, code);
+    let (mut single, mut bus) = wait_machine(address, code);
+    setup(&mut cpu, &mut sys);
+    setup(&mut single, &mut bus);
+    for &budget in budgets {
+        let deadline = bus.clock.absolute + budget;
+        cpu.run(&mut sys, budget);
+        while bus.clock.absolute < deadline && !bus.clock.frame_end && !single.halted {
+            single.run(&mut bus, 1);
+        }
+        assert_eq!(cpu, single, "budget {budget}");
+        assert_eq!(sys.clock, bus.clock, "budget {budget}");
+        assert_eq!(sys.open_bus, bus.open_bus);
+        assert_eq!(sys.cpu_pc_base, bus.cpu_pc_base);
+        assert_eq!(sys.cpu_pc_window, bus.cpu_pc_window);
+        assert_eq!(sys.cpu_mem_speed, bus.cpu_mem_speed);
+        assert_eq!(sys.slow_fetch, bus.slow_fetch);
+        assert_eq!(sys.rom_operands, bus.rom_operands);
+        assert_eq!(sys.cpu_irq_changing, bus.cpu_irq_changing);
+        assert!(sys.wram == bus.wram);
+    }
+}
+
+#[test]
+fn index_add_matches_single_steps_for_both_widths_and_orders() {
+    for flags in [0, INDEX, MEMORY, MEMORY | INDEX, DECIMAL, MEMORY | DECIMAL] {
+        for (from, to) in [(0x8a, 0xaa), (0x98, 0xa8)] {
+            for prefix in [[0x18, from], [from, 0x18]] {
+                let mut code = vec![prefix[0], prefix[1], 0x69, 0x19];
+                if flags & MEMORY == 0 {
+                    code.push(0x41);
+                }
+                code.extend([to, 0xdb, 0x78]);
+                check_batch(
+                    0x80_8000,
+                    &code,
+                    |cpu, _| {
+                        cpu.e = false;
+                        cpu.p = flags | CARRY;
+                        cpu.x = 0x7987;
+                        cpu.y = 0x4188;
+                        cpu.after_status_load();
+                    },
+                    &[if flags & MEMORY == 0 { 54 } else { 48 }],
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn index_add_requires_complete_rom_sequence_before_deadline() {
+    for (pc, last, budget, deadline, folded) in [
+        (0x8000, 0xa8, 50, 51, true),
+        (0x8000, 0xa8, 49, 51, false),
+        (0x8000, 0xa8, 50, 50, false),
+        (0x8000, 0xaa, 50, 51, false),
+        (0x8ff9, 0xa8, 50, 51, false),
+    ] {
+        let (mut cpu, mut sys) = wait_machine(pc, &[0x18, 0x98, 0x69, 1, last]);
+        let opcode = cpu.fetch_opcode(&mut sys);
+        sys.clock.next_irq_timer = sys.clock.cycles + deadline;
+        assert_eq!(cpu.try_index_add(&mut sys, opcode, budget), folded);
+    }
+    check_batch(
+        0x8000,
+        &[0x18, 0x98, 0x69, 1, 0xa8, 0xdb],
+        |_, sys| {
+            sys.clock.nmi_pending = true;
+            sys.clock.nmi_trigger_pos = sys.clock.cycles + 28;
+        },
+        &[500],
+    );
+}
+
+#[test]
+fn compare_polling_matches_single_steps() {
+    check_batch(
+        0x8000,
+        &[0xcd, 0x20, 0, 0xd0, 0xfb],
+        |_, _| {},
+        &[512, 5000],
+    );
+    check_batch(
+        0x80_8000,
+        &[0xc5, 0x40, 0xf0, 0xfc],
+        |cpu, sys| {
+            cpu.e = false;
+            cpu.p &= !MEMORY;
+            cpu.dp = 1;
+            sys.wram[0x41..=0x42].copy_from_slice(&cpu.a.to_le_bytes());
+        },
+        &[180, 5000],
+    );
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn compare_polling_resamples_wram_before_skipping() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xcd, 0x20, 0, 0xd0, 0xfb]);
+    let start = sys.clock.absolute;
+    cpu.skip_wait(&mut sys, 108);
+    assert_eq!(sys.clock.absolute - start, 108);
+    assert_eq!(cpu.a, 0xabcd);
+    assert!(cpu.carry());
+    sys.wram[0x20] = cpu.a as u8;
+    cpu.skip_wait(&mut sys, 108);
+    assert_eq!(sys.clock.absolute - start, 108);
+    assert_eq!(sys.open_bus, 0x55);
+}
+
+#[test]
+fn polling_matches_single_steps_across_budgets_refresh_and_scanlines() {
+    const BUDGETS: &[u64] = &[1, 53, 54, 55, 107, 108, 109, 512, 1955, 5000];
+    // Emulation mode branch crosses a page, but not a mapping block.
+    check_batch(
+        0x80fb,
+        &[0xad, 0x40, 0, 0xf0, 0xfb],
+        |_, sys| sys.wram[0x40] = 0,
+        BUDGETS,
+    );
+    // FastROM and a native word with a nonzero high byte in full WRAM.
+    check_batch(
+        0x80_8080,
+        &[0xad, 0x40, 0x84, 0xd0, 0xfb],
+        |cpu, sys| {
+            cpu.e = false;
+            cpu.p &= !MEMORY;
+            cpu.db = 0x7f;
+            sys.wram[0x18440..=0x18441].copy_from_slice(&[0, 0x80]);
+        },
+        BUDGETS,
+    );
+    // An unaligned direct page adds an internal cycle and wraps at $ffff.
+    check_batch(
+        0x80_8000,
+        &[0xa5, 0x40, 0xd0, 0xfc],
+        |cpu, _| cpu.dp = 0xfff1,
+        BUDGETS,
+    );
+    check_batch(0x8000, &[0xcb], |_, _| {}, BUDGETS);
+}
+
+#[test]
+fn waits_stop_before_interrupts_and_frame_end() {
+    for code in [&[0xcb, 0xdb][..], &[0xad, 0x20, 0, 0xd0, 0xfb]] {
+        for clocks in [107, 108, 109, 203] {
+            check_batch(
+                0x8000,
+                code,
+                |_, sys| {
+                    sys.clock.nmi_pending = true;
+                    sys.clock.nmi_trigger_pos = sys.clock.cycles + clocks;
+                },
+                &[500],
+            );
+            check_batch(
+                0x8000,
+                code,
+                |cpu, sys| {
+                    cpu.p &= !IRQ_DISABLE;
+                    sys.clock.next_irq_timer = sys.clock.cycles + clocks;
+                },
+                &[500],
+            );
+        }
+        check_batch(0x8000, code, |_, sys| sys.clock.v = 224, &[3000]);
+    }
+    // Even a masked timer IRQ wakes WAI.
+    check_batch(
+        0x8000,
+        &[0xcb, 0xdb],
+        |_, sys| {
+            sys.clock.next_irq_timer = sys.clock.cycles + 123;
+        },
+        &[500],
+    );
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn wait_shortcut_advances_only_complete_stable_iterations() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xad, 0x20, 0, 0xd0, 0xfb]);
+    let start = sys.clock.absolute;
+    cpu.skip_wait(&mut sys, 3 * 54 - 1);
+    assert_eq!(sys.clock.absolute - start, 2 * 54);
+    assert_eq!(cpu.a, 0xab55);
+    assert_eq!(sys.open_bus, 0x55);
+    // A write by HDMA at the previous event can break the loop.
+    sys.wram[0x20] = 0;
+    cpu.skip_wait(&mut sys, 200);
+    assert_eq!(sys.clock.absolute - start, 2 * 54);
+    assert_eq!(cpu.a, 0xab55);
+    assert_eq!(sys.open_bus, 0x55);
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn wait_shortcut_rejects_io_crossings_and_other_branches() {
+    for (pc, code) in [
+        (0x8000, [0xad, 0x10, 0x42, 0xd0, 0xfb]),
+        (0x8000, [0xad, 0x40, 0x21, 0xd0, 0xfb]),
+        (0x8000, [0xad, 0xff, 0x1f, 0xd0, 0xfb]),
+        (0x8ffb, [0xad, 0x10, 0, 0xd0, 0xfb]),
+        (0x8000, [0xad, 0x10, 0, 0xd0, 0xfa]),
+        (0x8000, [0xad, 0x10, 0, 0x10, 0xfb]),
+        (0x8000, [0xce, 0x10, 0, 0xd0, 0xfb]),
+    ] {
+        let (mut cpu, mut sys) = wait_machine(pc, &code);
+        cpu.e = false;
+        cpu.p &= !MEMORY;
+        let before = sys.clock.clone();
+        cpu.skip_wait(&mut sys, 200);
+        assert_eq!(sys.clock, before);
+        assert_eq!(cpu.a, 0xabcd);
+    }
+}
+
+#[test]
+fn rom_prefetch_and_dispatch_match_window_reads_for_every_opcode() {
+    let mut rom = [0; 0x8000];
+    for opcode in 0..=255u8 {
+        let start = usize::from(opcode) * 4;
+        rom[start..start + 4].copy_from_slice(&[opcode, 0x7e, 0x01, 0x7f]);
+    }
+    let (_, mut cached) = machine_with(rom);
+    let (_, mut plain) = machine_with(rom);
+    for native in [false, true] {
+        for opcode in 0..=255u8 {
+            let address = 0x808000 + u32::from(opcode) * 4;
+            let execute = |sys: &mut System, prefetch: bool| {
+                let mut cpu = Cpu::new();
+                cpu.e = !native;
+                cpu.p = if native { CARRY } else { MEMORY | INDEX };
+                cpu.set_pc_base(sys, address);
+                let op = if prefetch {
+                    cpu.fetch_opcode(sys)
+                } else {
+                    cpu.fetch_uncached(sys)
+                };
+                assert_eq!(op, opcode);
+                cpu.pc += 1;
+                sys.cpu_pc_base += 1;
+                if prefetch {
+                    table::execute(&mut cpu, sys, op);
+                } else {
+                    table::TABLE[usize::from(op)](&mut cpu, sys);
+                }
+                cpu
+            };
+            assert_eq!(
+                execute(&mut cached, true),
+                execute(&mut plain, false),
+                "{opcode:02x}"
+            );
+            assert_eq!(cached.clock, plain.clock);
+            assert_eq!(cached.open_bus, plain.open_bus);
+            assert_eq!(cached.cpu_pc_base, plain.cpu_pc_base);
+            assert_eq!(cached.cpu_pc_window, plain.cpu_pc_window);
+            assert_eq!(cached.cpu_mem_speed, plain.cpu_mem_speed);
+            assert!(cached.wram == plain.wram);
+        }
+    }
+}
+
+#[test]
+fn windowed_opcode_checks_length_only_near_mapping_boundaries() {
+    // At $7e:fffc, only a four-byte instruction needs to look ahead
+    // into the wrapped bank. Opcode timing is deferred in either case.
+    let (mut cpu, mut sys) = machine();
+    for (opcode, length) in [(0xea, 1), (0x80, 2), (0xad, 3), (0x5c, 4)] {
+        for offset in 0xfffb..=0xffffu32 {
+            cpu.set_pc_base(&mut sys, 0x7e_0000 | offset);
+            sys.wram[offset as usize] = opcode;
+            sys.clock.cycles = sys.clock.next_event - 1;
+            let event = sys.clock.event;
+            assert_eq!(cpu.fetch_opcode(&mut sys), opcode);
+            assert_eq!(sys.slow_fetch, offset + length >= 0x10000);
+            assert_eq!(
+                sys.clock.cycles,
+                sys.clock.next_event - 1 + sys.cpu_mem_speed
+            );
+            assert_eq!(sys.clock.event, event);
+        }
+    }
+}

@@ -1,0 +1,1306 @@
+{
+  "version": 1,
+  "reference_options": [
+    "snes9x_overscan=auto"
+  ],
+  "cases": [
+    {
+      "id": "mega-man-x",
+      "content": "roms/Mega Man X (USA) (Rev 1).zip",
+      "recording": "recordings/mega-man-x.rfr",
+      "goal": "Play Mega Man X. Press Start then release with idle to skip the intro. Repeat Start and release on the title to choose GAME START. Let the opening highway stage load. Once X appears never pause. Move right firing Y at enemies, jump with B over obstacles and continue right.",
+      "choices": [
+        "idle",
+        "start",
+        "b",
+        "y",
+        "right",
+        "right+y",
+        "right+b",
+        "right+b+y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "X is on the opening highway beside a yellow car."
+        }
+      ]
+    },
+    {
+      "id": "contra-iii",
+      "content": "roms/Contra III - The Alien Wars (USA).zip",
+      "recording": "recordings/contra-iii.rfr",
+      "goal": "Play Contra III - The Alien Wars (USA). Press Start to skip logos then release with idle between presses. Use Start to start one player, then run right shooting with Y and jumping with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "The player fires right beneath a raised platform in the city."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-ii",
+      "content": "roms/Street Fighter II (USA).zip",
+      "recording": "recordings/street-fighter-ii.rfr",
+      "goal": "Play Street Fighter II (USA). Press Start to skip logos then release with idle between presses. Press Start on title and game start, confirm default fighter with A. Move right and attack with Y and B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "A green fighter is airborne to the right of the fighter in white."
+        }
+      ]
+    },
+    {
+      "id": "super-castlevania-iv",
+      "content": "roms/Super Castlevania IV (USA).zip",
+      "recording": "recordings/super-castlevania-iv.rfr",
+      "goal": "Play Super Castlevania IV (USA). Press Start to skip logos then release with idle between presses. Use Start to start and finish name entry, skip intro. Move right and whip with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "Simon is below the arch of the elevated stone walkway."
+        }
+      ]
+    },
+    {
+      "id": "teenage-mutant-ninja-turtles-iv-turtles-in-time",
+      "content": "roms/Teenage Mutant Ninja Turtles IV - Turtles in Time (USA).zip",
+      "recording": "recordings/teenage-mutant-ninja-turtles-iv-turtles-in-time.rfr",
+      "goal": "Play Teenage Mutant Ninja Turtles IV - Turtles in Time. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "Leonardo faces three purple Foot soldiers on the elevated walkway."
+        }
+      ]
+    },
+    {
+      "id": "aladdin",
+      "content": "roms/Aladdin (USA).zip",
+      "recording": "recordings/aladdin.rfr",
+      "goal": "Play Aladdin. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "Aladdin stands beside a barrel in the marketplace."
+        }
+      ]
+    },
+    {
+      "id": "f-zero",
+      "content": "roms/F-Zero (USA).zip",
+      "recording": "recordings/f-zero.rfr",
+      "goal": "Play F-Zero. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Choose Grand Prix, Blue Falcon, Knight League and Beginner with Start. Hold B to accelerate during the race and steer. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right+b",
+        "left+b",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1020,
+          "label": "The blue vehicle is racing behind a pink vehicle on the gray track."
+        }
+      ]
+    },
+    {
+      "id": "aero-fighters",
+      "content": "roms/Aero Fighters (USA).zip",
+      "recording": "recordings/aero-fighters.rfr",
+      "goal": "Play Aero Fighters. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default ship and weapon. Use Y or B repeatedly to fire, move to avoid enemies and collect powerups. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left+y",
+        "right+y",
+        "up+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "The player plane flies below a formation of three green planes."
+        }
+      ]
+    },
+    {
+      "id": "final-fight",
+      "content": "roms/Final Fight (USA).zip",
+      "recording": "recordings/final-fight.rfr",
+      "goal": "Play Final Fight. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "The fighter is down on the pavement in front of a brick building."
+        }
+      ]
+    },
+    {
+      "id": "batman-returns",
+      "content": "roms/Batman Returns (USA).zip",
+      "recording": "recordings/batman-returns.rfr",
+      "goal": "Play Batman Returns. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "Batman faces a green-clad opponent by the railing."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim (USA).zip",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Play Earthworm Jim. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1380,
+          "label": "Jim reaches the right end of a chain at a rocky ledge."
+        }
+      ]
+    },
+    {
+      "id": "ninjawarriors",
+      "content": "roms/Ninjawarriors (USA).zip",
+      "recording": "recordings/ninjawarriors.rfr",
+      "goal": "Play Ninjawarriors. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "A bright impact flash appears between the fighters in the street."
+        }
+      ]
+    },
+    {
+      "id": "super-r-type",
+      "content": "roms/Super R-Type (USA).zip",
+      "recording": "recordings/super-r-type.rfr",
+      "goal": "Play Super R-Type. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default ship and weapon. Use Y or B repeatedly to fire, move to avoid enemies and collect powerups. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left+y",
+        "right+y",
+        "up+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "The ship faces red enemies with a large planet behind it."
+        }
+      ]
+    },
+    {
+      "id": "bust-a-move",
+      "content": "roms/Bust-A-Move (USA).zip",
+      "recording": "recordings/bust-a-move.rfr",
+      "goal": "Play Bust-A-Move. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Choose one-player puzzle mode. Aim with left/right then press B to shoot bubbles at matching colors. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "left",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "A red bubble is in flight on the right side of the playfield."
+        }
+      ]
+    },
+    {
+      "id": "castlevania-dracula-x",
+      "content": "roms/Castlevania - Dracula X (USA).zip",
+      "recording": "recordings/castlevania-dracula-x.rfr",
+      "goal": "Play Castlevania - Dracula X. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "Richter is on a sloping rooftop in front of burning buildings."
+        }
+      ]
+    },
+    {
+      "id": "wild-guns",
+      "content": "roms/Wild Guns (USA).zip",
+      "recording": "recordings/wild-guns.rfr",
+      "goal": "Play Wild Guns. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select Clint, then aim and hold Y to shoot at enemies in the town. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "Clint aims toward enemies outside the restaurant."
+        }
+      ]
+    },
+    {
+      "id": "super-double-dragon",
+      "content": "roms/Super Double Dragon (USA).zip",
+      "recording": "recordings/super-double-dragon.rfr",
+      "goal": "Play Super Double Dragon. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "A second fighter enters from the right beneath the neon signs."
+        }
+      ]
+    },
+    {
+      "id": "super-turrican",
+      "content": "roms/Super Turrican (USA).zip",
+      "recording": "recordings/super-turrican.rfr",
+      "goal": "Play Super Turrican. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "A fireball appears below a gray enemy on the rocky path."
+        }
+      ]
+    },
+    {
+      "id": "lion-king-the",
+      "content": "roms/Lion King, The (USA).zip",
+      "recording": "recordings/lion-king-the.rfr",
+      "goal": "Play Lion King, The. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1200,
+          "label": "Simba stands on a stone ledge beneath an overhang."
+        }
+      ]
+    },
+    {
+      "id": "run-saber",
+      "content": "roms/Run Saber (USA).zip",
+      "recording": "recordings/run-saber.rfr",
+      "goal": "Play Run Saber. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "The player stands between yellow enemies in front of the rockets."
+        }
+      ]
+    },
+    {
+      "id": "final-fight-2",
+      "content": "roms/Final Fight 2 (USA).zip",
+      "recording": "recordings/final-fight-2.rfr",
+      "goal": "Play Final Fight 2. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Select the default fighter with Start or B. Walk right, repeatedly attack enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "Maki throws a purple-clad opponent into the air near a barrel."
+        }
+      ]
+    },
+    {
+      "id": "sparkster",
+      "content": "roms/Sparkster (USA).zip",
+      "recording": "recordings/sparkster.rfr",
+      "goal": "Play Sparkster. Press Start to skip intros, release with idle between presses. Press Start on title for one player. Use Start, A or B to confirm defaults. Move right, jump with B over obstacles and attack with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "Sparkster faces a flying enemy above a fiery explosion."
+        }
+      ]
+    },
+    {
+      "id": "arkanoid-doh-it-again",
+      "content": "roms/Arkanoid - Doh It Again (USA).zip",
+      "recording": "recordings/arkanoid-doh-it-again.rfr",
+      "goal": "Play Arkanoid - Doh It Again. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Select the normal one-player game and confirm the default level with Start or A. Launch the ball with B, then move the paddle left and right to return the ball, break bricks and catch power-ups. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "y",
+        "left+b"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "The paddle is below the multicoloured brick field in the first round, with the spaceship behind it."
+        }
+      ]
+    },
+    {
+      "id": "ms-pac-man",
+      "content": "roms/Ms. Pac-Man (USA).zip",
+      "recording": "recordings/ms-pac-man.rfr",
+      "goal": "Play Ms. Pac-Man. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Start the default one-player maze with Start or A. Steer through the maze eating dots, turn at corners, take power pellets and avoid ghosts. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 960,
+          "label": "Ms. Pac-Man has moved to the left passage of the pink maze, with ghosts still in the central pen."
+        }
+      ]
+    },
+    {
+      "id": "pocky-rocky",
+      "content": "roms/Pocky & Rocky (USA).zip",
+      "recording": "recordings/pocky-rocky.rfr",
+      "goal": "Play Pocky & Rocky. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose a one-player game, accept the default character and skip story text with Start or B. Advance up the path shooting enemies with Y and dodge sideways. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "up",
+        "up+y",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1860,
+          "label": "Pocky is on the shrine path with a cluster of orange projectiles to her left."
+        }
+      ]
+    },
+    {
+      "id": "cool-spot",
+      "content": "roms/Cool Spot (USA).zip",
+      "recording": "recordings/cool-spot.rfr",
+      "goal": "Play Cool Spot. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Start the first level with Start or B. Run right along the beach, collect red spots, jump with B and shoot with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1320,
+          "label": "Spot is airborne with the sea behind him and a sandy ledge on the right."
+        }
+      ]
+    },
+    {
+      "id": "super-adventure-island",
+      "content": "roms/Super Adventure Island (USA).zip",
+      "recording": "recordings/super-adventure-island.rfr",
+      "goal": "Play Super Adventure Island. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose game start and enter stage one with Start or B. Move right collecting fruit, jump with B, and throw weapons with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "The player has moved past the opening palm trees to the foot of a pink rise."
+        }
+      ]
+    },
+    {
+      "id": "tetris-2",
+      "content": "roms/Tetris 2 (USA) (Rev 1).zip",
+      "recording": "recordings/tetris-2.rfr",
+      "goal": "Play Tetris 2. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Select one player and the default level with Start or A. Move capsules over matching blocks, rotate with B and press Down to drop them. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1860,
+          "label": "A coloured piece is falling on the right side of the well above the blocks at the bottom."
+        }
+      ]
+    },
+    {
+      "id": "alien-3",
+      "content": "roms/Alien 3 (USA) (Rev 1).zip",
+      "recording": "recordings/alien-3.rfr",
+      "goal": "Play Alien 3. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm the first mission with Start or A. Explore the prison moving right, jump with B and fire with Y when enemies appear. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1500,
+          "label": "Several orange bursts are visible to the right of the blue monitor in the prison corridor."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-ii-turbo",
+      "content": "roms/Street Fighter II Turbo (USA) (Rev 1).zip",
+      "recording": "recordings/street-fighter-ii-turbo.rfr",
+      "goal": "Play Street Fighter II Turbo. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose Turbo and Game Start with Start, confirm the first fighter with A, then approach and attack with Y, X and B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+y",
+        "y",
+        "x"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1560,
+          "label": "Ryu is partly hidden by the fence on the left, with Zangief on the right."
+        }
+      ]
+    },
+    {
+      "id": "super-star-wars",
+      "content": "roms/Super Star Wars (USA) (Rev 1).zip",
+      "recording": "recordings/super-star-wars.rfr",
+      "goal": "Play Super Star Wars. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Start the main game and skip story screens with Start. Run right across the sand, jump with B and shoot creatures with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1680,
+          "label": "Luke stands beside a large desert rock with a flying creature overhead."
+        }
+      ]
+    },
+    {
+      "id": "battletoads-in-battlemaniacs",
+      "content": "roms/Battletoads in Battlemaniacs (USA).zip",
+      "recording": "recordings/battletoads-in-battlemaniacs.rfr",
+      "goal": "Play Battletoads in Battlemaniacs. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Press Start on one player and skip dialogue with Start or B. Walk right hitting enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "A toad and an enemy are fighting on the red slope to the right of the skull doorway."
+        }
+      ]
+    },
+    {
+      "id": "super-buster-bros",
+      "content": "roms/Super Buster Bros. (USA) (Rev 1).zip",
+      "recording": "recordings/super-buster-bros.rfr",
+      "goal": "Play Super Buster Bros.. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm the default one-player panic mode with Start or B. Move left and right under bouncing balls and repeatedly shoot upward with B or A to split them. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "left+b",
+        "right+b"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1320,
+          "label": "The green balls form a V above the player in front of the castle."
+        }
+      ]
+    },
+    {
+      "id": "pitfall-the-mayan-adventure",
+      "content": "roms/Pitfall - The Mayan Adventure (USA).zip",
+      "recording": "recordings/pitfall-the-mayan-adventure.rfr",
+      "goal": "Play Pitfall - The Mayan Adventure. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose new game with Start or A and skip story with Start. Walk right through the jungle, jump with B and whip with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1860,
+          "label": "The adventurer is running through the jungle with a tree trunk ahead on the right."
+        }
+      ]
+    },
+    {
+      "id": "ninja-gaiden-trilogy",
+      "content": "roms/Ninja Gaiden Trilogy (USA).zip",
+      "recording": "recordings/ninja-gaiden-trilogy.rfr",
+      "goal": "Play Ninja Gaiden Trilogy. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose the first Ninja Gaiden game and skip opening story screens with Start. Run right, jump with B and slash approaching enemies with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "The ninja is between two enemies in front of the grey building in Act I."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim-2",
+      "content": "roms/Earthworm Jim 2 (USA).zip",
+      "recording": "recordings/earthworm-jim-2.rfr",
+      "goal": "Play Earthworm Jim 2. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm the default game with Start or B. Move Jim right, jump with B and shoot with Y to progress through level one. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "A bright orange blast appears on the branch below two green enemies."
+        }
+      ]
+    },
+    {
+      "id": "teenage-mutant-ninja-turtles-tournament-fighters",
+      "content": "roms/Teenage Mutant Ninja Turtles - Tournament Fighters (USA).zip",
+      "recording": "recordings/teenage-mutant-ninja-turtles-tournament-fighters.rfr",
+      "goal": "Play Teenage Mutant Ninja Turtles - Tournament Fighters. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Select story or tournament, confirm the default turtle with A or Start, skip dialogue, then approach the opponent and use Y, B and X attacks. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+y",
+        "y",
+        "x"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "Leonardo is on the left as his opponent jumps above the red carpet."
+        }
+      ]
+    },
+    {
+      "id": "bubsy-in-claws-encounters-of-the-furred-kind",
+      "content": "roms/Bubsy in - Claws Encounters of the Furred Kind (USA).zip",
+      "recording": "recordings/bubsy-in-claws-encounters-of-the-furred-kind.rfr",
+      "goal": "Play Bubsy in - Claws Encounters of the Furred Kind. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose game start, then run Bubsy right, collect yarn and jump with B to land on enemies. Skip any dialogue with A. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "Bubsy is back above the treetops after restarting Cheese Wheels of Doom."
+        }
+      ]
+    },
+    {
+      "id": "thunder-spirits",
+      "content": "roms/Thunder Spirits (USA).zip",
+      "recording": "recordings/thunder-spirits.rfr",
+      "goal": "Play Thunder Spirits. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm start and the first planet with Start or B. Hold Y to shoot, fly to avoid enemies and collect powerups. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left+y",
+        "right+y",
+        "up+y",
+        "y"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "Orange projectiles cross the forest in front of a large tree trunk."
+        }
+      ]
+    },
+    {
+      "id": "super-ghouls-n-ghosts",
+      "content": "roms/Super Ghouls 'N Ghosts (USA).zip",
+      "recording": "recordings/super-ghouls-n-ghosts.rfr",
+      "goal": "Play Super Ghouls 'N Ghosts. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Keep using Start with idle between presses throughout the fireworks, castle and princess scenes until you see the title. Choose game start and skip the cutscene. Once the cemetery loads run right, jump with B and shoot with Y. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2520,
+          "label": "Arthur jumps just left of a rising coffin in the graveyard."
+        }
+      ]
+    },
+    {
+      "id": "mortal-kombat",
+      "content": "roms/Mortal Kombat (USA) (Rev 1).zip",
+      "recording": "recordings/mortal-kombat.rfr",
+      "goal": "Play Mortal Kombat. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Press Start on Tournament, confirm the highlighted fighter with A, skip the battle plan with Start, then approach the opponent and use Y, X and B. When the arena appears do not press Start again. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+y",
+        "y",
+        "x"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "Sub-Zero stands over the fallen fighter as the courtyard displays the first round result."
+        }
+      ]
+    },
+    {
+      "id": "knights-of-the-round",
+      "content": "roms/Knights of the Round (USA).zip",
+      "recording": "recordings/knights-of-the-round.rfr",
+      "goal": "Play Knights of the Round. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose game start and confirm the highlighted knight with A or B. Once you see Stage 1 let it load, then keep walking right and slash the soldiers with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2250,
+          "label": "The knight approaches a barrel with an enemy behind it on the village road."
+        }
+      ]
+    },
+    {
+      "id": "zombies-ate-my-neighbors",
+      "content": "roms/Zombies Ate My Neighbors (USA).zip",
+      "recording": "recordings/zombies-ate-my-neighbors.rfr",
+      "goal": "Play Zombies Ate My Neighbors. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm player one with Start. Once Zombie Panic appears do not press Start again. Move right and up around the hedges, use Y to shoot zombies, and find neighbours to rescue. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "up",
+        "right",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "A zombie is on the opposite side of the hedge from the player in Zombie Panic."
+        }
+      ]
+    },
+    {
+      "id": "mighty-morphin-power-rangers",
+      "content": "roms/Mighty Morphin Power Rangers (USA).zip",
+      "recording": "recordings/mighty-morphin-power-rangers.rfr",
+      "goal": "Play Mighty Morphin Power Rangers. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose the normal game and confirm a ranger with Start or B. Once the city street appears keep going right, punch enemies with Y and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2340,
+          "label": "The red-clad fighter runs between grey enemies under a green shop awning."
+        }
+      ]
+    },
+    {
+      "id": "aero-the-acro-bat",
+      "content": "roms/Aero the Acro-Bat (USA).zip",
+      "recording": "recordings/aero-the-acro-bat.rfr",
+      "goal": "Play Aero the Acro-Bat. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Press Start to enter the first circus stage, advance dialogue with A and skip story with Start. Run right and jump with B to reach new platforms. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2790,
+          "label": "Aero is in midair between the ladder and the striped column in the circus."
+        }
+      ]
+    },
+    {
+      "id": "sonic-blast-man",
+      "content": "roms/Sonic Blast Man (USA).zip",
+      "recording": "recordings/sonic-blast-man.rfr",
+      "goal": "Play Sonic Blast Man. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose the one-player game with Start or A. Move right, punch enemies with Y, and jump with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "The blue fighter jumps right past the wrecked car in stage 1."
+        }
+      ]
+    },
+    {
+      "id": "clay-fighter",
+      "content": "roms/Clay Fighter (USA).zip",
+      "recording": "recordings/clay-fighter.rfr",
+      "goal": "Play Clay Fighter. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Select the one-player tournament with Start, choose a fighter with A and advance through the match introduction. Move toward your opponent and use kicks and punches with B, Y and X. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+y",
+        "y",
+        "x"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2610,
+          "label": "A BOOM caption appears above the fighters beside the waterfall."
+        }
+      ]
+    },
+    {
+      "id": "goof-troop",
+      "content": "roms/Goof Troop (USA).zip",
+      "recording": "recordings/goof-troop.rfr",
+      "goal": "Play Goof Troop. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Press Start on game start. Pick Goofy and confirm with A. Skip dialogue with B or Start. Walk up the beach exploring the island. Pick up and throw objects using A. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "down",
+        "left",
+        "up"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1170,
+          "label": "The player has walked up the sandy beach toward the two figures by the trees."
+        }
+      ]
+    },
+    {
+      "id": "addams-family-the",
+      "content": "roms/Addams Family, The (USA).zip",
+      "recording": "recordings/addams-family-the.rfr",
+      "goal": "Play Addams Family, The. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Choose game start, then walk right as Gomez, jump over enemies with B and enter the mansion with Up if available. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1980,
+          "label": "Gomez jumps between a tree and a ghost under the moon outside the residence."
+        }
+      ]
+    },
+    {
+      "id": "super-turrican-2",
+      "content": "roms/Super Turrican 2 (USA).zip",
+      "recording": "recordings/super-turrican-2.rfr",
+      "goal": "Play Super Turrican 2. Press Start to skip intros, release with idle between presses. Press Start on the title for one player. Confirm the default difficulty, skip story with Start and begin the first stage. Run right, shoot enemies with Y and jump obstacles with B. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "right+y",
+        "y"
+      ],
+      "decisions": 96,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1710,
+          "label": "Green shots cross the dunes toward an explosion on the right."
+        }
+      ]
+    }
+  ]
+}

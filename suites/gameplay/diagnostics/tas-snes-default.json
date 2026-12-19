@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "reference_options": [
+    "snes9x_overscan=auto"
+  ],
+  "cases": [
+    {
+      "id": "tas-lion-king",
+      "content": "lion-king.zip",
+      "recording": "lion-king.rfr",
+      "goal": "Replay prefix: SNES The Lion King by EZGames69, SBDWolf, Akiteru & ShgofcTAS (TASVideos 6987M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 1000,
+          "label": "The Pridelands title."
+        },
+        {
+          "frame": 2500,
+          "label": "Simba is on a rocky platform."
+        }
+      ]
+    }
+  ]
+}

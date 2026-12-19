@@ -1,0 +1,108 @@
+[tools]
+rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
+
+[tasks.lab]
+description = "Run the pinned Retroflux Lab (build once, then reuse)"
+run = "sh tools/lab.sh"
+
+[tasks.build]
+run = "cargo build --locked --workspace"
+
+[tasks.conformance]
+description = "Exercise the trusted host export and generate RetroArch metadata with Lab"
+run = "python3 -B tools/conformance.py"
+
+[tasks.test]
+run = "cargo test --locked --workspace"
+
+[tasks.audit]
+description = "Check locked dependencies, advisory data, sources and licenses"
+run = [
+    "cargo deny --locked --workspace --all-features check",
+    "python3 -B tools/audit_export.py",
+]
+
+[tasks."coverage:registers"]
+description = "Report native register accesses for the full frozen acceptance group (private)"
+run = "bash tools/register-coverage.sh"
+
+[tasks.coverage]
+description = "Require 90% native line coverage without ROMs (requires cargo-llvm-cov)"
+run = "cargo llvm-cov --locked --fail-under-lines 90 -p retroflux-snes --lib --tests"
+
+[tasks."bench:compare"]
+description = "Compare synthetic native frames against a trusted local Git revision"
+run = "python3 -B tools/bench_compare.py"
+
+[tasks.lint]
+description = "Require the shared emulator lints on all targets and features"
+run = "cargo clippy --locked --workspace --all-features --all-targets -- -D warnings"
+
+[tasks."lint:complexity"]
+description = "Review nesting, boolean parameters and large Rust source files"
+run = """
+CLIPPY_CONF_DIR="$PWD/tools/complexity" cargo clippy --locked --workspace --all-features --all-targets -- -W clippy::excessive_nesting -W clippy::fn_params_excessive_bools
+find src tests libretro/src -name '*.rs' -exec wc -l {} + | awk '$1 > 1000 && $2 != "total" { print ($1 > 2000 ? "Architecture review:" : "Large source:"), $0 }'
+"""
+
+[tasks."lint:strict"]
+description = "Audit production panic paths, stack arrays and lint exceptions"
+run = """
+cargo clippy --locked --workspace --all-features --lib -- -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::large_stack_arrays -W clippy::allow_attributes -W clippy::missing_panics_doc
+grep -rnE '#!?\\[(expect|allow)\\(' src tests libretro/src || test $? = 1
+"""
+
+[tasks.check]
+run = [
+    "cargo fmt --all --check",
+    { task = "lint" },
+    "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
+    { task = "build" },
+    { task = "test" },
+    "cargo test --locked --example conformance",
+    "cargo test --locked --features registers --lib --example registers",
+]
+
+[tasks."build:export"]
+description = "Build the locked release workspace, including the libretro core"
+run = "cargo build --release --locked --workspace"
+
+[tasks."bench:suite"]
+description = "Build and time one frozen suite; pass --suite NAME after --"
+depends = ["build:export"]
+run = "sh tools/lab.sh --local retroflux.local.toml suite bench"
+
+[tasks."doctor:public"]
+description = "Validate public project metadata and pins without private files"
+run = "sh tools/lab.sh doctor --public"
+
+[tasks.doctor]
+description = "Check trusted local inputs for acceptance"
+run = "sh tools/lab.sh --local retroflux.local.toml doctor --group acceptance"
+
+[tasks.verify]
+description = "Build and replay frozen acceptance cases"
+run = [
+    { task = "build:export" },
+    "sh tools/lab.sh --local retroflux.local.toml verify",
+]
+
+[tasks."verify:full"]
+description = "Build, preflight and verify acceptance, reset, restore and battery saves"
+run = [
+    { task = "build:export" },
+    { task = "doctor" },
+    "sh tools/lab.sh --local retroflux.local.toml verify",
+    "sh tools/lab.sh --local retroflux.local.toml suite transitions --group acceptance",
+    "sh tools/lab.sh --local retroflux.local.toml suite saves --suite ntsc",
+]
+
+[tasks."release:check"]
+description = "Run public checks then private verification; never publish"
+run = [
+    { task = "check" },
+    { task = "doctor:public" },
+    { task = "audit" },
+    { task = "coverage" },
+    { task = "verify:full" },
+]

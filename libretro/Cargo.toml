@@ -1,0 +1,24 @@
+[package]
+name = "retroflux-snes-libretro"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Forward the instruction trace to the exported core for divergence hunting.
+trace = ["native_core/trace"]
+
+[dependencies]
+native_core = { package = "retroflux-snes", path = ".." }
+retroflux-libretro-export.workspace = true
+
+[dev-dependencies]
+retroflux-sdk.workspace = true
+retroflux-test-host.workspace = true
+
+[lints]
+workspace = true

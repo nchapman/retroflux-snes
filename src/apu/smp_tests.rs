@@ -1,0 +1,121 @@
+use super::{PROGRAMS, Spc700, SpcBus, Timer, opcode_steps};
+use crate::apu::bus::PortTrace;
+
+#[test]
+fn batched_timer_matches_single_cycles_across_target_and_enable_changes() {
+    for frequency in [16, 128] {
+        let mut batch = Timer::new();
+        let mut single = batch;
+        let mut seed = 717_u32;
+        for target in [0, 1, 255, 17, 2, 128, 0, 3] {
+            for i in 0..64 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let cycles = seed >> 18;
+                for timer in [&mut batch, &mut single] {
+                    timer.target = target;
+                    timer.set_enable(i % 19 != 5);
+                }
+                batch.advance(cycles, frequency);
+                for _ in 0..cycles {
+                    single.stage1 += 1;
+                    if single.stage1 == frequency {
+                        single.stage1 = 0;
+                        if single.enable {
+                            single.stage2 = single.stage2.wrapping_add(1);
+                            if single.stage2 == single.target {
+                                single.stage2 = 0;
+                                single.stage3 = (single.stage3 + 1) & 15;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(batch, single);
+            }
+        }
+    }
+}
+
+// Interpret one original micro-program step at a time, independent of the
+// generated handlers' control flow. Synchronize timers after every access.
+fn interpret(cpu: &mut Spc700, bus: &mut SpcBus, cycles: i64) {
+    cpu.clock -= cycles;
+    while cpu.clock < 0 {
+        if cpu.step == 0 {
+            cpu.tick(bus, 1);
+            cpu.opcode = bus.read(cpu.pc);
+            cpu.pc = cpu.pc.wrapping_add(1);
+            bus.sync_timers();
+        }
+        let steps = PROGRAMS[usize::from(cpu.opcode)].steps;
+        for &op in steps[usize::from(cpu.step)] {
+            cpu.execute(op, bus);
+            bus.sync_timers();
+        }
+        cpu.step += 1;
+        if usize::from(cpu.step) == steps.len() {
+            cpu.step = 0;
+        }
+    }
+}
+
+fn fixture(opcode: u8, operand: u8) -> (Spc700, SpcBus) {
+    let mut cpu = Spc700::new();
+    cpu.pc = 0x200;
+    cpu.a = 0xa5;
+    cpu.x = 2;
+    cpu.y = 3;
+    let mut bus = SpcBus::new();
+    bus.trace = Some(PortTrace::default());
+    bus.cpu_ports = [0x37, 0x91, 0x78, 0x20];
+    bus.ram[0x200..0x203].copy_from_slice(&[opcode, operand, 0]);
+    bus.write(0xfc, 1);
+    bus.write(0xf1, 4);
+    cpu.tick(&mut bus, 13);
+    cpu.clock = 0;
+    bus.sync_timers();
+    (cpu, bus)
+}
+
+#[test]
+fn opcode_handlers_match_interpreter_at_every_deadline() {
+    for opcode in 0..=255 {
+        let length = opcode_steps(opcode).iter().sum::<usize>() as i64;
+        for operand in [0xf4, 0xff] {
+            for split in 1..=length {
+                let (mut fast, mut bus) = fixture(opcode, operand);
+                let (mut slow, mut other) = fixture(opcode, operand);
+                for cycles in [split, length - split] {
+                    fast.run(cycles, &mut bus);
+                    interpret(&mut slow, &mut other, cycles);
+                    assert_eq!(fast, slow, "opcode {opcode:02x}, split {split}");
+                    assert_eq!(bus.now, other.now);
+                    assert_eq!(bus.dsp_clock, other.dsp_clock);
+                    assert_eq!(bus.timers, other.timers);
+                    assert_eq!(
+                        bus.trace.as_ref().unwrap().events,
+                        other.trace.as_ref().unwrap().events
+                    );
+                    assert!(bus.ram == other.ram, "opcode {opcode:02x}, split {split}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn timer_sync_precedes_mmio_side_effects_even_across_dsp_catch_up() {
+    let mut cpu = Spc700::new();
+    let mut bus = SpcBus::new();
+    bus.write(0xfc, 1);
+    cpu.tick(&mut bus, 16);
+    bus.write(0xf1, 4); // First pulse occurs while still disabled.
+    cpu.tick(&mut bus, 9);
+    bus.read(0xf3); // DSP clock resets; prescaler phase must survive.
+    cpu.tick(&mut bus, 7);
+    bus.write(0xfc, 2); // Second pulse still uses the old target.
+    cpu.tick(&mut bus, 16);
+    assert_eq!(bus.read(0xff), 1);
+    assert_eq!(bus.read(0xff), 0);
+    cpu.tick(&mut bus, 16);
+    assert_eq!(bus.read(0xff), 1);
+}

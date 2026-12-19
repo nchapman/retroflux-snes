@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "reference_options": [
+    "snes9x_overscan=auto",
+    "snes9x_up_down_allowed=enabled"
+  ],
+  "cases": [
+    {
+      "id": "tas-aladdin",
+      "content": "aladdin.zip",
+      "recording": "aladdin.rfr",
+      "goal": "Replay prefix: SNES Disney's Aladdin \"capeless\" by jaysmad (TASVideos 3375M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 13500,
+          "label": "Aladdin rides the slope inside the cave."
+        },
+        {
+          "frame": 27000,
+          "label": "Stage 3 clear."
+        },
+        {
+          "frame": 35700,
+          "label": "Stage 4 clear."
+        },
+        {
+          "frame": 45000,
+          "label": "Magic carpet ride above the city."
+        },
+        {
+          "frame": 51000,
+          "label": "Aladdin in the red brick corridor above spikes."
+        }
+      ]
+    },
+    {
+      "id": "tas-contra-iii",
+      "content": "contra-iii.zip",
+      "recording": "contra-iii.rfr",
+      "goal": "Replay prefix: SNES Contra III: The Alien Wars \"2 players\" by Mr_K & EZGames69 (TASVideos 4363M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 6800,
+          "label": "Both players cross above the flames."
+        },
+        {
+          "frame": 10200,
+          "label": "Split-screen overhead combat."
+        },
+        {
+          "frame": 11900,
+          "label": "Stage 3 score screen."
+        },
+        {
+          "frame": 15300,
+          "label": "A player clings to the right wall by a spiked chain."
+        }
+      ]
+    },
+    {
+      "id": "tas-sparkster",
+      "content": "sparkster.zip",
+      "recording": "sparkster.rfr",
+      "goal": "Replay prefix: SNES Sparkster by Dooty (TASVideos 2004M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 3800,
+          "label": "Sparkster in the mountains."
+        },
+        {
+          "frame": 8550,
+          "label": "The airborne machine is above an explosion."
+        },
+        {
+          "frame": 9500,
+          "label": "Sparkster enters the metal corridor."
+        }
+      ]
+    }
+  ]
+}

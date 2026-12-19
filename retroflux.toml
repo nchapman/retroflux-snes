@@ -1,0 +1,46 @@
+version = 1
+
+[project]
+name = "retroflux-snes"
+system = "Super Nintendo Entertainment System (SNES)"
+
+[reference]
+name = "snes9x"
+revision = "1.63 af870e0"
+sha256 = "f8176c8eb3df1a3bf7a537413e16f13d812227af4bfc8107f7868e427330293a"
+
+[modes.ntsc]
+player = "model"
+presets = "suites/gameplay/presets/ntsc.json"
+
+# TAS replays press opposing directions on purpose; their frozen plans ran
+# the reference with them allowed, so the candidate allows them too.
+[modes.ntsc-tas]
+candidate_options = ["opposing_directions=enabled"]
+
+[transitions]
+host_owned_saves = true
+replay_memory = ["system", "vram"]
+
+[suites.ntsc]
+mode = "ntsc"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/ntsc.json"
+workspace = "gameplay/ntsc"
+pins = "suites/gameplay/acceptance/ntsc.sha256"
+# F-Zero changes battery RAM outside the ordinary midpoint replay.
+saves = { minimum_routes = 1 }
+
+[suites.tas-snes]
+mode = "ntsc-tas"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-snes.json"
+pins = "suites/gameplay/diagnostics/tas-snes.sha256"
+workspace = "gameplay/tas-snes"
+
+[suites.tas-snes-default]
+mode = "ntsc"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-snes-default.json"
+pins = "suites/gameplay/diagnostics/tas-snes-default.sha256"
+workspace = "gameplay/tas-snes-default"

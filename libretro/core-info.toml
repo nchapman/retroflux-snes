@@ -1,0 +1,12 @@
+# Release identity. Lab reads version and extensions from the compiled core.
+id = "retroflux_snes"
+expected_name = "Retroflux SNES"
+display_name = "Nintendo - Super Nintendo Entertainment System (Retroflux SNES)"
+manufacturer = "Nintendo"
+systemname = "Super Nintendo Entertainment System"
+systemid = "super_nes"
+database = ["Nintendo - Super Nintendo Entertainment System"]
+authors = ["Retroflux contributors"]
+license = "GPL-2.0-only"
+supports_no_game = false
+savestate = true

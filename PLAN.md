@@ -1,0 +1,97 @@
+# SNES implementation plan
+
+Build one deterministic Rust machine behind the native SDK and libretro export.
+Target NTSC, plain LoROM and HiROM, standard joypads and software AV.
+The design goals below are not a claim of full hardware accuracy. See the
+[roadmap](ROADMAP.md) for gates and [gameplay verification](suites/gameplay/README.md)
+for evidence.
+
+## Oracle and scope
+
+The [binary pin](retroflux.toml) identifies an official macOS ARM64 libretro
+nightly, not a local build. Its version identifies [Snes9x 1.63 at af870e0](https://github.com/libretro/snes9x/tree/af870e0e46e02c64818d02db221040cc06d4aafc).
+Build flags are not independently known. Keep the binary private. Respect the
+[noncommercial license](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE);
+use the reference for observation, not code, tables, firmware or translated logic.
+Use hardware documentation and original tiny programs for implementation.
+
+Set `snes9x_overscan=auto` so geometry changes remain observable. Keep the
+remaining effective options pinned in the lock. Don't force 60 Hz, a fixed
+pixel width or an audio batch size. Defer PAL, enhancement chips, MSU-1,
+multitaps and special controllers. Identify unsupported boards explicitly;
+a game title is not a mapper and an unsupported chip is not plain LoROM.
+
+## Machine boundaries
+
+- **Clock and bus.** The machine owns an integer master clock. The 65C816
+  requests timed reads, writes and internal cycles. The bus decodes 24-bit
+  addresses, mirrors, WRAM, cartridge, save RAM and I/O; it owns access cost
+  and bus latches. Keep ROM immutable. Validate mapping, header location,
+  reset vector and size before reset. Test LoROM and HiROM behind the same
+  interface.
+- **CPU.** Test reset in emulation mode, native transitions, M/X widths,
+  stack and bank wrapping, decimal arithmetic and interrupt entry with
+  original programs. Poll interrupts at legal boundaries. WAI stops CPU
+  work, not the clock. Trace the first wrong bus transaction, not just PCs.
+- **Video and arbitration.** Derive scanline and field events from the master
+  clock. Handle refresh stalls and DMA ownership even during CPU instructions.
+  Transfer a byte at a time initially. Model eight channels, including HDMA
+  initialization, repeat/indirect modes and conflicts with active DMA. A bulk
+  copy must not skip a deadline. Test a transfer spanning HBlank and an NMI
+  arriving while the bus is occupied.
+- **PPU.** Separate register latches and memory ports from pixel composition.
+  Start with forced blank, brightness and CGRAM, then Mode 1 tiles, scroll,
+  OBJ evaluation and priorities. Preserve register changes before rendering
+  affected pixels. Add windows, main/subscreen math, mosaics, Mode 7 and
+  high resolution against failing probes. Keep interlace field history in
+  machine state. Emit visible rows, never host pitch padding.
+- **Sound.** Synchronize the SPC700 to master time with a rational remainder.
+  Advance through both CPU port accesses and regular deadlines. Implement the
+  boot handshake independently, then timers, DSP voices, BRR, envelopes,
+  mixing and echo. Diagnose upload stalls before chasing missing pixels.
+  Keep DSP history, sample phase and queued stereo data across steps.
+- **Input and state.** Latch the supplied pad for the step; model serial
+  reads and automatic polling separately. Keep battery storage distinct from
+  snapshots. Save pending events, partially completed transfers, bus latches,
+  controller shifts and AV history. Version the state and reject incompatible
+  content before mutating the machine. Compare resumed output, not opaque
+  Snes9x snapshot bytes.
+
+## Snapshot boundary
+
+[Version 1](src/state/mod.rs) is a fixed-width little-endian record using
+`retroflux-state` cursors. It binds the input image by BLAKE3 before header
+stripping or padding, checks the live direction option, and ends with a BLAKE3
+checksum for corruption detection, not authentication. The loaded board alone
+determines the volatile SRAM suffix. Neither ROM nor the SDK's persistent save
+region is a snapshot field. Decode and validate a separate candidate, rebuild
+derived render tables, then install the CPU and system together.
+
+The host can capture at power-on, after reset or between completed steps, not
+inside a CPU instruction or AV callback. A long DMA may leave a partially drawn
+next field: preserve pending rows, both dot planes and HDMA cursors. Already
+submitted pictures and drained stereo batches are not replayed. The receiving
+host retains its accepted geometry. Check continuation with the same subsequent
+inputs and battery contents, and test battery ownership separately with newer
+bytes. Public adapter tests do not establish private gameplay parity.
+
+## Oracle observations to test
+
+These are behaviors of this revision, not universal hardware specifications.
+
+| Source at the pinned revision | Regression target |
+|---|---|
+| [Frontend](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/libretro/libretro.cpp#L2270-L2325) and [presentation](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/libretro/libretro.cpp#L2476-L2625) | Input polling precedes the main loop. A step is not a count of video callbacks. Check timing, geometry, pixels and audio independently. Test frontend soft reset separately from cold boot. |
+| [Scanline events](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/cpuexec.cpp#L275-L434) | The loop requests exit at VBlank (line 225 or 240), not field wrap. Test the first short step, the 1,360-clock short line versus normal 1,364 clocks, and auto-read after VBlank entry. Don't hard-code one field length. |
+| [DMA](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/dma.cpp#L28-L51) | An HDMA event can interrupt a transfer on the same channel. Assert the next address and byte count, not only final VRAM. |
+| [APU](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/apu/apu.cpp#L169-L202) | Sound advances on port reads, writes and scanline boundaries. Verify bidirectional handshake timing and stereo counts before comparing waveforms. |
+
+## First-divergence loop
+
+Start with the generated battery counter, then the frozen pilot. Build release
+locally. Compare from clean power-on, locate the first differing step and
+channel, then narrow it with a bounded trace of clock, scanline, owner,
+address, value and interrupt flags. Turn the smallest reproducer into a
+failing test. Fix shared machine behavior and rerun both adapters. Avoid
+per-title overrides, timing offsets fitted to recordings, and pin changes.
+Only optimize after measuring the same release replay before and after.

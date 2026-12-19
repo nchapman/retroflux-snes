@@ -1,0 +1,551 @@
+//! Cartridge image: header validation, memory layout and battery RAM.
+//!
+//! The loader recognises plain LoROM and HiROM boards. Images that declare a
+//! coprocessor are rejected explicitly rather than silently mis-mapped.
+
+use std::fmt;
+use std::sync::Arc;
+
+/// Maximum supported ROM image size (6 MiB, the addressable extent).
+pub(crate) const MAX_ROM_SIZE: usize = 0x60_0000;
+
+/// Cartridge memory layout seen by the CPU bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// 32 KiB banks visible at `$8000-$FFFF` of every bank.
+    LoRom,
+    /// 64 KiB banks visible across the whole bank.
+    HiRom,
+}
+
+/// Why an image was refused.
+#[derive(Debug)]
+pub(crate) enum CartError {
+    /// The image is empty, too small to hold a header, or implausibly large.
+    Size(usize),
+    /// The image declares a board this machine does not implement.
+    UnsupportedBoard(String),
+}
+
+impl fmt::Display for CartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Size(size) => write!(f, "unsupported ROM image size {size:#x}"),
+            Self::UnsupportedBoard(name) => write!(f, "unsupported cartridge board: {name}"),
+        }
+    }
+}
+
+impl std::error::Error for CartError {}
+
+/// An immutable program image plus its decoded mapping.
+#[derive(Clone)]
+pub(crate) struct Cartridge {
+    // Restore candidates share the immutable image, not the writable RAM.
+    rom: Arc<[u8]>,
+    pub(crate) image_hash: [u8; 32],
+    layout: Layout,
+    /// Mirrored ROM block base for each CPU bank.
+    rom_banks: [u32; 256],
+    /// Only ROM + RAM + battery boards persist RAM across loads.
+    battery: bool,
+    /// Mapped RAM, with a one-byte read placeholder for boards without RAM.
+    sram: Vec<u8>,
+    /// Mask applied to battery RAM addresses.
+    sram_mask: usize,
+    /// True when the header sizes allow battery RAM to also appear at
+    /// `$8000-$FFFF` of banks `$70-$7D`.
+    sram_full_half: bool,
+    /// True when the header's region code selects the PAL video system.
+    pal: bool,
+    /// Bytes of the image that exist (rounded up to 8 KiB units).
+    size: usize,
+}
+
+impl Cartridge {
+    /// Decode a raw `.sfc`/`.smc` image previously stripped of archives.
+    pub(crate) fn load(image: &[u8]) -> Result<Self, CartError> {
+        if image.is_empty() || image.len() > MAX_ROM_SIZE {
+            return Err(CartError::Size(image.len()));
+        }
+        let rom = strip_copier_header(image);
+        if rom.len() < 0x8000 {
+            return Err(CartError::Size(image.len()));
+        }
+        let layout = detect_layout(rom);
+        let header = Header::parse(rom, layout);
+        header.reject_boards()?;
+        let size = (rom.len() + 0x1fff) & !0x1fff;
+        let sram_len = if header.sram_size == 0 {
+            0
+        } else {
+            (1usize << (header.sram_size + 3)) * 128
+        };
+        let sram_full_half = header.rom_size <= 11 && header.sram_size <= 5;
+        // The reference reads a fixed-size ROM buffer: bytes beyond the
+        // file are zero up to the calculated size.
+        let mut rom = rom.to_vec();
+        rom.resize(size, 0);
+        Ok(Self {
+            rom: rom.into(),
+            image_hash: *blake3::hash(image).as_bytes(),
+            layout,
+            rom_banks: std::array::from_fn(|bank| {
+                let base = match layout {
+                    Layout::LoRom => (bank & 0x7f) * 0x8000,
+                    Layout::HiRom => bank * 0x1_0000,
+                };
+                mirror(size, base) as u32
+            }),
+            battery: header.chip == 0x02 && sram_len != 0,
+            // Boards without RAM expose a single read-only placeholder byte.
+            sram: vec![0; sram_len.max(1)],
+            sram_mask: sram_len.saturating_sub(1),
+            sram_full_half,
+            pal: header.pal,
+            size,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    pub(crate) fn pal(&self) -> bool {
+        self.pal
+    }
+
+    pub(crate) fn battery_bytes(&self) -> usize {
+        if self.battery { self.sram.len() } else { 0 }
+    }
+
+    /// Only volatile board RAM is part of a machine snapshot. The no-RAM
+    /// placeholder is constant and the host owns the battery region.
+    pub(crate) fn volatile_bytes(&self) -> usize {
+        if self.has_sram() && !self.battery {
+            self.sram.len()
+        } else {
+            0
+        }
+    }
+
+    /// Cartridge RAM, initially filled with the power-on pattern.
+    pub(crate) fn sram(&self) -> &[u8] {
+        &self.sram
+    }
+
+    pub(crate) fn sram_mut(&mut self) -> &mut [u8] {
+        &mut self.sram
+    }
+
+    /// Whether the cartridge carries battery RAM.
+    pub(crate) fn has_sram(&self) -> bool {
+        self.sram_mask != 0
+    }
+
+    /// Mask applied to battery RAM offsets.
+    pub(crate) fn sram_mask(&self) -> usize {
+        self.sram_mask
+    }
+
+    /// Unmasked battery RAM offset for a bus address, or `None` when the
+    /// address is not mapped to battery RAM.
+    pub(crate) fn sram_index(&self, address: u32) -> Option<usize> {
+        let bank = (address >> 16) as u8;
+        let offset = address & 0xffff;
+        match self.layout {
+            Layout::LoRom => {
+                let hi = if self.sram_full_half { 0xffff } else { 0x7fff };
+                let mapped = match bank {
+                    0x70..=0x7d => offset <= hi,
+                    0xf0..=0xff => self.has_sram() && offset <= hi,
+                    _ => false,
+                };
+                mapped.then(|| ((u32::from(bank) << 15) | offset & 0x7fff) as usize)
+            }
+            Layout::HiRom => {
+                let mapped = matches!(bank, 0x20..=0x3f | 0xa0..=0xbf)
+                    && (0x6000..=0x7fff).contains(&offset);
+                mapped
+                    .then(|| ((offset & 0x7fff) - 0x6000 + (u32::from(bank & 0x1f) << 13)) as usize)
+            }
+        }
+    }
+
+    /// Read battery RAM at an unmasked offset.
+    pub(crate) fn sram_read(&self, index: usize) -> u8 {
+        self.sram[index & self.sram_mask]
+    }
+
+    /// Whether battery RAM accepts writes.
+    pub(crate) fn sram_writable(&self) -> bool {
+        self.sram_mask != 0
+    }
+
+    /// Write battery RAM at an unmasked offset.
+    pub(crate) fn sram_write(&mut self, index: usize, value: u8) {
+        if self.sram_writable() {
+            self.sram[index & self.sram_mask] = value;
+        }
+    }
+
+    /// Read two consecutive battery RAM bytes starting at an unmasked
+    /// offset, as a direct word access does: the second byte follows the
+    /// first in the buffer for large chips and wraps through the mask for
+    /// small ones.
+    pub(crate) fn sram_read_word(&self, index: usize) -> u16 {
+        let mask = self.sram_mask;
+        let low = self.sram[index & mask];
+        let high = if mask >= 0x0fff {
+            self.sram.get((index & mask) + 1).copied().unwrap_or(0)
+        } else {
+            self.sram[(index & mask).wrapping_add(1) & mask]
+        };
+        u16::from(low) | u16::from(high) << 8
+    }
+
+    /// The ROM image.
+    pub(crate) fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
+    /// Size rounded up to 8 KiB units, which bounds the mirrored image.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Read two consecutive ROM bytes at an unmasked offset, zero beyond
+    /// the image.
+    pub(crate) fn rom_read_word(&self, index: usize) -> u16 {
+        u16::from(self.rom.get(index).copied().unwrap_or(0))
+            | u16::from(self.rom.get(index + 1).copied().unwrap_or(0)) << 8
+    }
+
+    /// ROM position for a bus address in the ROM area. Both layouts of a
+    /// cartridge of non power-of-two size are mirrored a block at a time
+    /// (32 KiB for LoROM, 64 KiB for HiROM), the way the address decoder
+    /// wires the chip enables, so the mirror wraps before the offset
+    /// within the block is added.
+    #[inline]
+    pub(crate) fn rom_index(&self, address: u32) -> usize {
+        let bank = (address >> 16) as u8;
+        let mask = match self.layout {
+            Layout::LoRom => 0x7fff,
+            Layout::HiRom => 0xffff,
+        };
+        self.rom_banks[usize::from(bank)] as usize + (address & mask) as usize
+    }
+
+    /// Read a byte from ROM. `offset` is the unmapped linear image position,
+    /// which may exceed `size`; mirroring follows the board's address lines.
+    pub(crate) fn read(&self, offset: usize) -> u8 {
+        self.rom[mirror(self.size, offset)]
+    }
+}
+
+/// Reflect an address beyond the image back into it the way the cartridge's
+/// address decoder does for non power-of-two ROM sizes.
+pub(crate) fn mirror(size: usize, pos: usize) -> usize {
+    if size == 0 {
+        return 0;
+    }
+    if pos < size {
+        return pos;
+    }
+    let mut mask = 1usize << (usize::BITS - 1 - pos.leading_zeros());
+    while pos & mask == 0 {
+        mask >>= 1;
+    }
+    if size <= (pos & mask) {
+        mirror(size, pos - mask)
+    } else {
+        mask + mirror(size - mask, pos - mask)
+    }
+}
+
+fn strip_copier_header(image: &[u8]) -> &[u8] {
+    // Only images whose size is off by exactly 512 bytes from an 8 KiB
+    // multiple can carry a copier header.
+    if image.len() % 0x2000 != 512 {
+        return image;
+    }
+    let body = &image[512..];
+    let plain = max_score(image, 0).max(0);
+    let zeros = image[..512].iter().filter(|&&b| b == 0).count();
+    let headered = max_score(body, 0)
+        + if (image.len() - 512) & 0xffff == 0 {
+            2
+        } else {
+            -2
+        }
+        + if zeros >= 0x1e0 { 2 } else { -2 };
+    if headered > plain { body } else { image }
+}
+
+/// Highest of the HiROM and LoROM header plausibility scores. The image
+/// behaves like the reference's fixed-size ROM buffer: bytes beyond the
+/// file read as zero.
+fn max_score(rom: &[u8], size: usize) -> i32 {
+    let rom = padded(rom);
+    score_hi(&rom, size, 0).max(score_lo(&rom, size, 0))
+}
+
+/// The image followed by zeros up to the largest header position read.
+fn padded(rom: &[u8]) -> Vec<u8> {
+    let mut buf = vec![0u8; MAX_ROM_SIZE];
+    buf[..rom.len()].copy_from_slice(rom);
+    buf
+}
+
+fn detect_layout(rom: &[u8]) -> Layout {
+    let rom = padded(rom);
+    let size = (rom.len() + 0x1fff) & !0x1fff;
+    if score_lo(&rom, size, 0) >= score_hi(&rom, size, 0) {
+        Layout::LoRom
+    } else {
+        Layout::HiRom
+    }
+}
+
+fn all_ascii(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&b| (0x20..=0x7f).contains(&b))
+}
+
+/// Header plausibility for a HiROM image whose header lies at
+/// `offset + 0xFFC0` (`offset` is zero except for extended formats).
+/// `size` is the calculated ROM size, which is zero while the presence of
+/// a copier header is still being decided.
+fn score_hi(rom: &[u8], size: usize, offset: usize) -> i32 {
+    let b = &rom[offset + 0xff00..];
+    let mut score = 0;
+    if b[0xd7] == 13 && size > 0x40_0000 {
+        score += 3;
+    }
+    if b[0xd5] & 1 != 0 {
+        score += 2;
+    }
+    if b[0xd5] == 0x23 {
+        score -= 2;
+    }
+    if b[0xd4] == 0x20 {
+        score += 2;
+    }
+    score += checksum_score(&b[0xdc..0xe0]);
+    if b[0xda] == 0x33 {
+        score += 2;
+    }
+    if b[0xd5] & 0xf < 4 {
+        score += 2;
+    }
+    if b[0xfd] & 0x80 == 0 {
+        score -= 6;
+    }
+    if u16::from_le_bytes([b[0xfc], b[0xfd]]) > 0xffb0 {
+        score -= 2;
+    }
+    if size > 0x30_0000 {
+        score += 4;
+    }
+    if b[0xd7] > 12 {
+        score -= 1;
+    }
+    if !all_ascii(&b[0xb0..0xb6]) {
+        score -= 1;
+    }
+    if !all_ascii(&b[0xc0..0xdb]) {
+        score -= 1;
+    }
+    score
+}
+
+/// Header plausibility for a LoROM image whose header lies at
+/// `offset + 0x7FC0`.
+fn score_lo(rom: &[u8], size: usize, offset: usize) -> i32 {
+    let b = &rom[offset + 0x7f00..];
+    let mut score = 0;
+    if b[0xd5] & 1 == 0 {
+        score += 3;
+    }
+    if b[0xd5] == 0x23 {
+        score += 2;
+    }
+    score += checksum_score(&b[0xdc..0xe0]);
+    if b[0xda] == 0x33 {
+        score += 2;
+    }
+    if b[0xd5] & 0xf < 4 {
+        score += 2;
+    }
+    if b[0xfd] & 0x80 == 0 {
+        score -= 6;
+    }
+    if u16::from_le_bytes([b[0xfc], b[0xfd]]) > 0xffb0 {
+        score -= 2;
+    }
+    if size <= 0x100_0000 {
+        score += 2;
+    }
+    if !(7..=12).contains(&b[0xd7]) {
+        score -= 1;
+    }
+    if !all_ascii(&b[0xb0..0xb6]) {
+        score -= 1;
+    }
+    if !all_ascii(&b[0xc0..0xdb]) {
+        score -= 1;
+    }
+    score
+}
+
+fn checksum_score(bytes: &[u8]) -> i32 {
+    let sum = u16::from_le_bytes([bytes[0], bytes[1]])
+        .wrapping_add(u16::from_le_bytes([bytes[2], bytes[3]]));
+    if sum == 0xffff {
+        2 + i32::from(u16::from_le_bytes([bytes[2], bytes[3]]) != 0)
+    } else {
+        0
+    }
+}
+
+struct Header {
+    map_mode: u8,
+    chip: u8,
+    rom_size: u8,
+    sram_size: u8,
+    pal: bool,
+}
+
+impl Header {
+    fn parse(rom: &[u8], layout: Layout) -> Self {
+        let base = match layout {
+            Layout::LoRom => 0x7fc0,
+            Layout::HiRom => 0xffc0,
+        };
+        if rom.len() < base + 0x40 {
+            return Self {
+                map_mode: 0,
+                chip: 0,
+                rom_size: 0,
+                sram_size: 0,
+                pal: false,
+            };
+        }
+        let h = &rom[base..];
+        let map_mode = h[0x15];
+        let chip = h[0x16];
+        let region = h[0x19];
+        Self {
+            map_mode,
+            chip,
+            rom_size: h[0x17],
+            sram_size: h[0x18].min(9),
+            pal: (2..=12).contains(&region) || region == 18,
+        }
+    }
+
+    fn reject_boards(&self) -> Result<(), CartError> {
+        let id = (u16::from(self.chip) << 8) | u16::from(self.map_mode);
+        let name = match id {
+            0x5535 => "S-RTC",
+            0xf53a | 0xf93a => "SPC7110",
+            0x2530 => "OBC1",
+            0x3423 | 0x3523 => "SA-1",
+            0x1320 | 0x1420 | 0x1520 | 0x1a20 => "SuperFX",
+            0x4332 | 0x4532 => "S-DD1",
+            0xf530 => "ST018",
+            0xf630 => "ST010/ST011",
+            0xf320 => "C4",
+            0xe320 | 0x3220 | 0x3020 | 0x2020 | 0x3530 => "DSP",
+            0x2820 | 0x2a20 => "DSP",
+            _ => return Ok(()),
+        };
+        Err(CartError::UnsupportedBoard(name.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(size: usize) -> Vec<u8> {
+        vec![0u8; size]
+    }
+
+    #[test]
+    fn mirror_wraps_non_power_of_two_images_like_address_lines() {
+        // A 1.5 MiB image: banks 48-63 repeat banks 16-31.
+        assert_eq!(mirror(0x18_0000, 0x17_ffff), 0x17_ffff);
+        assert_eq!(mirror(0x18_0000, 0x18_0000), 0x10_0000);
+        assert_eq!(mirror(0x18_0000, 0x2f_ffff), 0x0f_ffff);
+        assert_eq!(mirror(0x10_0000, 0x10_0000), 0);
+        assert_eq!(mirror(0, 0x1234), 0);
+    }
+
+    #[test]
+    fn tiny_images_are_refused() {
+        assert!(matches!(Cartridge::load(&[]), Err(CartError::Size(0))));
+        assert!(matches!(
+            Cartridge::load(&image(0x100)),
+            Err(CartError::Size(0x100))
+        ));
+    }
+
+    #[test]
+    fn a_lorom_header_selects_lorom_and_pal_region() {
+        let mut rom = image(0x2_0000);
+        let h = &mut rom[0x7fc0..];
+        h[0x15] = 0x20;
+        h[0x16] = 0x21;
+        h[0x18] = 3; // 8 KiB of battery RAM
+        h[0x19] = 2; // Europe
+        rom[0x7fdc..0x7fe0].copy_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+        let cart = Cartridge::load(&rom).unwrap();
+        assert_eq!(cart.layout(), Layout::LoRom);
+        assert!(cart.pal());
+        assert_eq!(cart.sram().len(), 8 * 1024);
+    }
+
+    #[test]
+    fn a_hirom_image_is_detected_from_the_header_checksum() {
+        let mut rom = image(0x4_0000);
+        rom[0xffd5] = 0x21;
+        rom[0xffd6] = 0x33;
+        rom[0xffdc..0xffe0].copy_from_slice(&[0x11, 0x22, 0xee, 0xdd]);
+        rom[0xfffd] = 0xc0;
+        let cart = Cartridge::load(&rom).unwrap();
+        assert_eq!(cart.layout(), Layout::HiRom);
+        assert!(!cart.pal());
+    }
+
+    #[test]
+    fn coprocessor_images_are_named_when_refused() {
+        let mut rom = image(0x3_0000);
+        rom[0x7fb0..0x7fd5].fill(b' ');
+        rom[0x7fd5] = 0x23;
+        rom[0x7fd6] = 0x34;
+        rom[0x7fd7] = 0x0a;
+        rom[0x7fdc..0x7fe0].copy_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+        rom[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0x80]);
+        match Cartridge::load(&rom) {
+            Err(err) => assert_eq!(err.to_string(), "unsupported cartridge board: SA-1"),
+            Ok(_) => panic!("SA-1 image accepted"),
+        }
+    }
+
+    #[test]
+    fn copier_headers_are_stripped_when_the_body_scores_better() {
+        let mut body = image(0x2_0000);
+        let h = &mut body[0x7fc0..];
+        h[0x15] = 0x20;
+        h[0x16] = 0x21;
+        h[0x19] = 1;
+        body[0x7fdc..0x7fe0].copy_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+        let mut with_header = vec![0u8; 512];
+        with_header.extend_from_slice(&body);
+        let cart = Cartridge::load(&with_header).unwrap();
+        assert_eq!(cart.size(), 0x2_0000);
+        assert_eq!(cart.read(0x7fc0 + 0x15), 0x20);
+    }
+}

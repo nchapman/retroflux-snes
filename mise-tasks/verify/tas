@@ -1,0 +1,12 @@
+#!/bin/sh
+#MISE description="Compare the current candidate on optional frozen TAS diagnostics"
+set -eu
+
+status=0
+for suite in tas-snes tas-snes-default; do
+    mise run lab -- --local retroflux.local.toml suite run --suite "$suite" || {
+        result=$?
+        if [ "$result" -gt "$status" ]; then status=$result; fi
+    }
+done
+exit "$status"
