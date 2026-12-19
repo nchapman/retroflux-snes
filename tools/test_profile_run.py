@@ -61,6 +61,26 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(candidate['pair_id'], base['pair_id'])
         self.assertNotIn(b'/private/input', driver.compact(candidate))
 
+    def test_suite_requests_aggregated_counters_before_transport(self):
+        self.args.base = self.args.case = None
+        self.args.timing_only = False
+        self.args.trials = 1
+        modes = []
+
+        def command(cmd, **kwargs):
+            if cmd[0] in ('git', 'rustc'):
+                return 'test'
+            mode = cmd[cmd.index('--mode') + 1]
+            modes.append(mode)
+            return driver.compact(row(ns=[1, 2]) if mode == 'time' else
+                                  row(counters={'cpu.instructions': [9, 4]}))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                subprocess, 'check_output', side_effect=command), patch.object(subprocess, 'run'):
+            candidate, _ = driver.capture(self.args, selection(), Path(tmp))
+        self.assertEqual(modes, ['time', 'summary'])
+        self.assertEqual(candidate['cases'][0]['counters'], {'cpu.instructions': [9, 4]})
+
     def test_incomplete_timing_and_mismatched_instrumentation_block(self):
         report = {'cases': []}
         for bad in [row(ns=[1]), dict(row(ns=[1, 2]), first=1)]:

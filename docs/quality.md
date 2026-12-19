@@ -143,20 +143,25 @@ The [driver](../tools/profile_run.py) builds separate locked release targets:
 
 - Timing starts from power-on with exact pre-roll and one-based frame indices.
   Each pass also checks a fresh full-route SDK benchmark digest outside the
-  measured window. `--timing-only` skips counters.
+  measured window. The digest-only API avoids a second, discarded timing
+  run. Bases predating that API use the original full benchmark for the
+  same digest. `--timing-only` skips counters.
 - `--features profile` gathers [work counts](../src/profile.rs), not timings.
   In the indexed PPU, blend candidates include inactive dots; `math_pixels`
   counts actual enabled math including fixed-palette paths. Sub operands count
   supplied colours irrespective of math enable. Empty sub spans count complete
   eight-dot groups. Select one case for per-opcode series; unused opcodes are
-  omitted. Never use the instrumented build for release timings or exports.
+  omitted. Suite captures aggregate instruction totals before sending data
+  to the driver. Never use the instrumented build for release timings or exports.
 - `--sample` requires one case and macOS `sample` or Linux `perf` with
   permission to attach. It retains only `profile_window` stacks, excluding
   load, pre-roll and verification. Increase repeats for short selections.
   For Rust v0 names use `rustfilt` or a compatible LLVM/GNU demangler.
 
 `profile:compare` **executes the trusted base** with the current profiling
-example and its own manifest and lockfile. Use a compatible base. Eight
+example and its own manifest and lockfile. Use a compatible base. Each run
+extracts fresh source; Cargo reuses build artifacts per base revision under
+`target/profile-build/base`. Remove that directory to reclaim space. Eight
 alternating pairs are the default; increase `--trials` for noisy workloads.
 Change is the median of paired trial-total percentage changes. Fewer than
 six pairs are always inconclusive. Otherwise look for a 95% median interval

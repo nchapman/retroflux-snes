@@ -120,6 +120,7 @@ fn time_reports_only_selected_frames_but_identifies_whole_route() -> Result<(), 
     let workload = fixture(dir.path())?;
     let row = report("--mode time --first 2 --frames 1", &workload)?;
     let rom = std::fs::read(dir.path().join("probe.sfc"))?;
+    use retroflux_test_host::bench::{self, Inputs};
     let inputs = Inputs::Synthetic {
         warmup: 0,
         frames: 3,
@@ -165,11 +166,17 @@ fn instrument_excludes_preroll_and_preserves_digest() -> Result<(), CoreError> {
     let rom = std::fs::read(dir.path().join("probe.sfc"))?;
     let mut player = Player::start(Content::Bytes(&rom), &[])?;
     let oversized = vec![Frame::default(); 16_384];
-    assert!(instrument(&mut player, &oversized).is_err());
+    assert!(instrument(&mut player, &oversized, true).is_err());
     let full = report("--mode instrument", &workload)?;
     let tail = report("--mode instrument --first 2", &workload)?;
     assert_eq!(tail["digest"], report("--mode time", &workload)?["digest"]);
     assert!(tail.get("ns").is_none());
+    let mut expected = tail.clone();
+    expected["counters"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|name, _| !name.contains(".opcode."));
+    assert_eq!(report("--mode summary --first 2", &workload)?, expected);
     let counters = tail["counters"].as_object().unwrap();
     assert!(counters.values().any(|v| v[0].as_u64().unwrap() > 0));
     for (key, values) in counters {

@@ -46,9 +46,14 @@ def baseline(commit, temp):
     example = Path('examples/profile.rs')
     shutil.copyfile(ROOT / example, src / example)
     support = example.with_suffix('')
-    if (ROOT / support).is_dir():
-        shutil.copytree(ROOT / support, src / support, dirs_exist_ok=True)
-    return build(src, temp / 'base-target')
+    has_digest = (src / support / 'digest.rs').is_file()
+    shutil.copytree(ROOT / support, src / support, dirs_exist_ok=True)
+    if not has_digest:
+        # Preserve pre-digest SDK pins instead of updating the archived lockfile.
+        shutil.copyfile(ROOT / 'tools/legacy_digest.rs', src / support / 'digest.rs')
+    # Always re-extract the trusted source, but let Cargo reuse locked dependency
+    # builds. Never let different base revisions share a runnable binary.
+    return build(src, ROOT / 'target/profile-build/base' / commit / 'base-target')
 
 
 def workload(args):
@@ -130,7 +135,8 @@ def capture(args, data, temp):
                     raise ValueError(f"{a['name']}: base and candidate output differ")
     if instrument:
         print('Counting guest work (separate build)', file=sys.stderr)
-        append_pass(candidate, data, run_pass(instrument, 'instrument', data, args), args, 'instrument')
+        mode = 'instrument' if args.case else 'summary'
+        append_pass(candidate, data, run_pass(instrument, mode, data, args), args, 'instrument')
     if sampling:
         print('Sampling selected window (separate build)', file=sys.stderr)
         candidate['cases'][0]['stacks'] = sample(sampling, compact(data), args.first, args.frames, args.repeat)

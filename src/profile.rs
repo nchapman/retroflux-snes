@@ -172,6 +172,16 @@ pub fn reset() {
 
 /// Return and clear this thread's counts, including zeroes for idle series.
 pub fn take() -> BTreeMap<&'static str, u64> {
+    collect(true)
+}
+
+/// Clear all counts but only return device counters and instruction totals.
+/// Suite profiles do not need 512 per-opcode series on every frame.
+pub fn take_summary() -> BTreeMap<&'static str, u64> {
+    collect(false)
+}
+
+fn collect(opcodes: bool) -> BTreeMap<&'static str, u64> {
     COUNTS.with(|counts| {
         let mut result = BTreeMap::new();
         for (names, cells) in [(NAMES, &counts.named[..]), (&MODES[..], &counts.modes[..])] {
@@ -187,7 +197,9 @@ pub fn take() -> BTreeMap<&'static str, u64> {
             for (&name, cell) in names.as_flattened().iter().zip(cells) {
                 let n = cell.take();
                 instructions += n;
-                result.insert(name, n);
+                if opcodes {
+                    result.insert(name, n);
+                }
             }
             result.insert(total, instructions);
         }

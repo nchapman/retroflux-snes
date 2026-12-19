@@ -8,10 +8,12 @@ use retroflux_recording::Frame;
 use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Region, Step};
 use retroflux_test_host::{
     AudioCount, LatestAv, VideoCount,
-    bench::{self, Inputs},
     workload::{self, Limits, Route},
 };
 use serde_json::json;
+
+#[path = "profile/digest.rs"]
+mod digest;
 
 const LIMITS: Limits = Limits {
     max_json: 256 * 1024,
@@ -25,7 +27,9 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 enum Mode {
     Time,
     #[cfg(feature = "profile")]
-    Instrument,
+    Instrument {
+        opcodes: bool,
+    },
     Sample,
 }
 
@@ -54,10 +58,14 @@ impl Options {
                         "time" => Mode::Time,
                         "sample" => Mode::Sample,
                         #[cfg(feature = "profile")]
-                        "instrument" => Mode::Instrument,
+                        "instrument" => Mode::Instrument { opcodes: true },
+                        #[cfg(feature = "profile")]
+                        "summary" => Mode::Instrument { opcodes: false },
                         #[cfg(not(feature = "profile"))]
-                        "instrument" => return Err("instrument requires --features profile".into()),
-                        _ => return Err("expected --mode time|instrument|sample".into()),
+                        "instrument" | "summary" => {
+                            return Err("instrument requires --features profile".into());
+                        }
+                        _ => return Err("expected --mode time|instrument|summary|sample".into()),
                     })
                 }
                 "--first" if first.is_none() => first = Some(count()?),
@@ -66,7 +74,7 @@ impl Options {
                 _ => return Err("unknown or duplicate profile option".into()),
             }
         }
-        let mode = mode.ok_or("expected --mode time|instrument|sample")?;
+        let mode = mode.ok_or("expected --mode time|instrument|summary|sample")?;
         let repeat = repeat.unwrap_or(1);
         if mode != Mode::Sample && repeat != 1 {
             return Err("only sample mode supports multiple repeats".into());
@@ -140,13 +148,21 @@ fn profile_window(player: &mut Player, frames: &[Frame]) -> Result<(), CoreError
 }
 
 #[cfg(feature = "profile")]
-fn instrument(player: &mut Player, frames: &[Frame]) -> Result<serde_json::Value, CoreError> {
+fn instrument(
+    player: &mut Player,
+    frames: &[Frame],
+    opcodes: bool,
+) -> Result<serde_json::Value, CoreError> {
     use native_retroflux_snes::profile;
     let mut series = std::collections::BTreeMap::new();
     profile::reset();
     for (index, frame) in frames.iter().enumerate() {
         player.step::<false>(*frame)?;
-        let counts = profile::take();
+        let counts = if opcodes {
+            profile::take()
+        } else {
+            profile::take_summary()
+        };
         // Even zeroes take two JSON bytes each. Bound the in-memory matrix
         // before allocating hundreds of opcode series for a long recording.
         if counts.len().saturating_mul(frames.len()) > 8 * 1024 * 1024 {
@@ -242,8 +258,8 @@ fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result
         });
         let mut player = Player::start(content, preroll)?;
         #[cfg(feature = "profile")]
-        if options.mode == Mode::Instrument {
-            row["counters"] = instrument(&mut player, frames)?;
+        if let Mode::Instrument { opcodes } = options.mode {
+            row["counters"] = instrument(&mut player, frames, opcodes)?;
         }
         if options.mode == Mode::Time {
             let mut ns = Vec::with_capacity(frames.len());
@@ -254,9 +270,7 @@ fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result
         }
         drop(player);
         // Always identify the full route, independent of the observed interval.
-        row["digest"] = bench::run::<Core>(&name, content, Inputs::Replay(&script))?
-            .digest
-            .into();
+        row["digest"] = digest::replay_digest::<Core>(&name, content, &script)?.into();
         serde_json::to_writer(&mut out, &row)?;
         writeln!(out)?;
     }
