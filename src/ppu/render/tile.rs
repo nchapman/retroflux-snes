@@ -377,7 +377,8 @@ impl Pass<'_> {
 
 /// Eight independent lanes for full-width rows. Each lane keeps its
 /// palette index and tagged priority together until the final lookup.
-fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], depth: &mut [u8]) {
+#[inline(always)]
+pub(super) fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], depth: &mut [u8]) {
     assert!(run.tile.vram.len() >= 65536);
     // Test all eight rows together. Transparent tilemap fills are common,
     // and need neither the per-plane expansion nor any screen access.
@@ -390,13 +391,25 @@ fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], depth: &mut 
     if blank && run.tile.hires.is_none() {
         return;
     }
+    // A complete tile starts at row zero. Check the destination span
+    // once, including the stride between rows, even at the right edge.
+    if run.lines == 8 {
+        debug_assert_eq!(run.start_line, 0);
+        const SPAN: usize = 7 * WIDTH + 8;
+        let indices = &mut indices[base..base + SPAN];
+        let depth = &mut depth[base..base + SPAN];
+        for l in 0..8 {
+            draw_indexed_row::<true>(run, l, l * WIDTH, indices, depth);
+        }
+        return;
+    }
     for l in 0..run.lines {
-        draw_indexed_row(run, run.start_line + l, base + l * WIDTH, indices, depth);
+        draw_indexed_row::<true>(run, run.start_line + l, base + l * WIDTH, indices, depth);
     }
 }
 
 #[inline(always)]
-pub(super) fn draw_indexed_row(
+pub(super) fn draw_indexed_row<const DEPTH_FIRST: bool>(
     run: &TileRun<'_>,
     y: usize,
     pos: usize,
@@ -410,17 +423,30 @@ pub(super) fn draw_indexed_row(
     let limit = u64::from(0x80 | (run.style.z1 - 1)) * ONES;
     let tag = u64::from(run.style.tagged_depth()) * ONES;
     let palette = u64::from(run.style.base) * ONES;
-    let mut pixels = u64::from_le_bytes(run.tile.row(if run.vflip { 7 - y } else { y }));
-    if pixels == 0 {
+    // Short background flushes skip the whole-tile blank test. Check
+    // transparency first there to avoid touching depth for empty rows.
+    let decode = || u64::from_le_bytes(run.tile.row(if run.vflip { 7 - y } else { y }));
+    let mut pixels = if DEPTH_FIRST { 0 } else { decode() };
+    if !DEPTH_FIRST && pixels == 0 {
         return;
+    }
+    let z = &mut depth[pos..pos + 8];
+    let old_z = u64::from_le_bytes(z[..].try_into().unwrap());
+    let priority = limit - (old_z & (ONES * 0x3f));
+    // A fully covered row needs neither plane expansion nor index traffic.
+    if DEPTH_FIRST {
+        if priority & HIGH == 0 {
+            return;
+        }
+        pixels = decode();
+        if pixels == 0 {
+            return;
+        }
     }
     if run.hflip {
         pixels = pixels.swap_bytes();
     }
     let dst = &mut indices[pos..pos + 8];
-    let z = &mut depth[pos..pos + 8];
-    let old_z = u64::from_le_bytes(z[..].try_into().unwrap());
-    let priority = limit - (old_z & (ONES * 0x3f));
     let opaque = ((pixels & !HIGH) + !HIGH) | pixels;
     let mask = ((priority & opaque & HIGH) >> 7) * 255;
     let old = u64::from_le_bytes(dst[..].try_into().unwrap());
@@ -452,6 +478,43 @@ pub(crate) struct TileRun<'a> {
 mod tests {
     use super::{Depth, Effect, Pass, Style, Tile, TileRun, WIDTH};
     use crate::ppu::render::color::Colors;
+
+    #[test]
+    fn indexed_rows_respect_tagged_occlusion_and_single_lane_wins() {
+        let mut vram = vec![0; 65536];
+        let mut indices = [0x55; WIDTH * 8];
+        let mut depth = [super::MATH | 9; WIDTH * 8];
+        let base = WIDTH - 8;
+        // Alternate completely covered rows and rows with just one
+        // lower-priority dot. A math tag is not part of the priority.
+        for y in 0..8 {
+            vram[2 * y] = 0xff;
+            if y % 2 != 0 {
+                depth[base + y * WIDTH + y] = super::MATH | 8;
+            }
+        }
+        let run = TileRun {
+            tile: Tile::new(&vram, 0, 0, 0, Depth::Bpp4),
+            x0: base as i32,
+            y0: 0,
+            start: 0,
+            end: 8,
+            start_line: 0,
+            lines: 8,
+            hflip: false,
+            vflip: false,
+            style: Style::new(&[0; 256], 9, 12, Effect::None).with_base(0x20),
+        };
+        super::draw_indexed(&run, base, &mut indices, &mut depth);
+        for y in 0..8 {
+            for x in 0..WIDTH {
+                let pos = y * WIDTH + x;
+                let won = y % 2 != 0 && x == base + y;
+                assert_eq!(indices[pos], if won { 0x21 } else { 0x55 });
+                assert_eq!(depth[pos], if won { 12 } else { super::MATH | 9 });
+            }
+        }
+    }
 
     #[test]
     fn tile_runs_match_individual_bitplane_and_depth_tests() {

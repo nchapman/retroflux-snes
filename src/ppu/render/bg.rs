@@ -475,7 +475,12 @@ fn draw_plain(pass: &mut Pass<'_>, ctx: &Ctx<'_>, spec: BgSpec, enable_math: Mat
                 left: region.left,
                 right: region.right,
             };
-            draw_plain_run(pass, &run);
+            // Select the hot loop once per span, not for every column.
+            match count {
+                1 => draw_plain_run::<1>(pass, &run),
+                2 => draw_plain_run::<2>(pass, &run),
+                _ => draw_plain_run::<0>(pass, &run),
+            }
             y += count;
         }
     }
@@ -487,7 +492,7 @@ pub(crate) fn offsets(lines: &[LineData], y: usize, layer: usize) -> (u16, u16) 
 }
 
 /// Draw one run of lines sharing their offsets.
-fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
+fn draw_plain_run<const SHORT: usize>(pass: &mut Pass<'_>, run: &Run<'_>) {
     let tiles = &run.map.tiles;
     let row = run.y as u32 + u32::from(run.v_offset);
     let halves = tiles.halves(row);
@@ -517,9 +522,9 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
         width -= w as usize;
     }
 
-    // Mid-frame palette writes can flush just one or two scanlines.
-    // For complete columns the clipping is already done, and testing
-    // all eight rows for a blank tile costs more than decoding the rows.
+    // Complete columns are already clipped. Draw indexed runs here
+    // without rechecking the bounds in draw_tile. Short palette flushes
+    // still avoid the whole-tile blank test.
     assert!(run.layer.vram.len() >= 65536);
     while width >= 8 {
         let tile = entry_run(
@@ -533,21 +538,31 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
                 end: 8,
             },
         );
-        if run.count <= 2
-            && let Some(indices) = &mut pass.indices
-        {
-            #[cfg(feature = "profile")]
-            crate::profile::tile(tile.lines, crate::profile::TilePathDirect);
+        if let Some(indices) = &mut pass.indices {
             let pos = tile.y0 + x as usize;
-            super::tile::draw_indexed_row(&tile, tile.start_line, pos, indices, pass.db);
-            if run.count == 2 {
-                super::tile::draw_indexed_row(
+            if SHORT != 0 {
+                #[cfg(feature = "profile")]
+                crate::profile::tile(tile.lines, crate::profile::TilePathDirect);
+                super::tile::draw_indexed_row::<false>(
                     &tile,
-                    tile.start_line + 1,
-                    pos + WIDTH,
+                    tile.start_line,
+                    pos,
                     indices,
                     pass.db,
                 );
+                if SHORT == 2 {
+                    super::tile::draw_indexed_row::<false>(
+                        &tile,
+                        tile.start_line + 1,
+                        pos + WIDTH,
+                        indices,
+                        pass.db,
+                    );
+                }
+            } else {
+                #[cfg(feature = "profile")]
+                crate::profile::tile(tile.lines, crate::profile::TilePathIndexed);
+                super::tile::draw_indexed(&tile, pos, indices, pass.db);
             }
         } else {
             pass.draw_tile(tile);

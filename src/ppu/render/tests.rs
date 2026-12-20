@@ -173,7 +173,7 @@ fn columns(mode: u8, layer: usize) -> Ppu {
 }
 
 #[test]
-fn short_indexed_flushes_match_full_tile_runs_with_flips_and_clipping() {
+fn indexed_flushes_match_full_tile_runs_with_flips_and_clipping() {
     for mode in [1, 5] {
         let render = |batch| {
             let mut ppu = columns(mode, 0);
@@ -200,7 +200,7 @@ fn short_indexed_flushes_match_full_tile_runs_with_flips_and_clipping() {
         let full = render(8);
         let expected = &full.pictures()[0].pixels;
         assert!(expected.iter().any(|&pixel| pixel != 0));
-        for batch in [1, 2] {
+        for batch in 1..8 {
             let short = render(batch);
             assert_eq!(
                 &short.pictures()[0].pixels,
