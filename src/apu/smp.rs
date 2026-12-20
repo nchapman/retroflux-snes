@@ -639,6 +639,12 @@ impl Timer {
         }
     }
 
+    // A target write doesn't reset stage 2. If the target has already
+    // passed, the next match waits for an 8-bit wrap.
+    fn pulses_to_match(&self) -> u32 {
+        u32::from(self.target.wrapping_sub(self.stage2).wrapping_sub(1)) + 1
+    }
+
     #[inline]
     pub(crate) fn advance(&mut self, cycles: u32, frequency: u8) {
         let elapsed = u64::from(self.stage1) + u64::from(cycles);
@@ -647,9 +653,7 @@ impl Timer {
             return;
         }
         let pulses = (elapsed / u64::from(frequency)) as u32;
-        // A target write doesn't reset stage 2. If the new target has
-        // already passed, the first match waits for an 8-bit wrap.
-        let first = u32::from(self.target.wrapping_sub(self.stage2).wrapping_sub(1)) + 1;
+        let first = self.pulses_to_match();
         if pulses < first {
             self.stage2 = self.stage2.wrapping_add(pulses as u8);
             return;
@@ -811,7 +815,74 @@ impl Spc700 {
                 bus.now,
             );
         }
-        (PROGRAMS[usize::from(self.opcode)].run)(self, bus);
+        // Keep common polling instructions on direct calls to the same
+        // generated handlers, including their normal suspension points.
+        match self.opcode {
+            0xe4 => (PROGRAMS[0xe4].run)(self, bus),
+            0xf0 => {
+                (PROGRAMS[0xf0].run)(self, bus);
+                #[cfg(not(feature = "trace"))]
+                if self.clock <= -7 && self.psw & Z != 0 && matches!(self.rd, 0xfb | 0xfc) {
+                    self.poll_timer(bus);
+                }
+            }
+            0xd0 => (PROGRAMS[0xd0].run)(self, bus),
+            opcode => (PROGRAMS[usize::from(opcode)].run)(self, bus),
+        }
+    }
+
+    // Skip whole MOV / BEQ iterations whose timer reads must return zero.
+    // Restrict instruction fetches to ordinary RAM, away from I/O, IPL
+    // entry and reset vectors. DSP writes cannot interleave before sync.
+    #[cfg(not(feature = "trace"))]
+    fn poll_timer(&mut self, bus: &mut SpcBus) {
+        if !(0x100..=boot::ENTRY - 5).contains(&self.pc) {
+            return;
+        }
+        let code = &bus.ram[usize::from(self.pc)..];
+        let (opcode, address, period) = match code[..5] {
+            [0xe4, d @ 0xfd..=0xff, 0xf0, 0xfc, _] if self.psw & P == 0 => (0xe4, d, 7),
+            [0xec, d @ 0xfd..=0xff, 0, 0xf0, 0xfb] => (0xec, d, 8),
+            _ => return,
+        };
+        bus.sync_timers();
+        let timer = &bus.timers[usize::from(address - 0xfd)];
+        if timer.stage3 != 0 {
+            return;
+        }
+        // Keep the next output increment and partial instruction on
+        // the regular path. One batch must fit in a single tick.
+        let mut available = (-self.clock).min(i64::from(u8::MAX));
+        if timer.enable {
+            let frequency = if address == 0xff { 16 } else { 128 };
+            let pulses = i64::from(timer.pulses_to_match());
+            available = available.min(pulses * frequency - i64::from(timer.stage1) - 1);
+        }
+        let iterations = available / period;
+        if iterations == 0 {
+            return;
+        }
+        // The final BEQ restores PC, opcode and step. Preserve the
+        // MOV operand and the branch displacement in the scratch latches.
+        if opcode == 0xe4 {
+            self.dp = address;
+            self.a = 0;
+            self.rd = 0xfc;
+        } else {
+            self.addr = u16::from(address);
+            self.y = 0;
+            self.rd = 0xfb;
+        }
+        self.set_nz(0);
+        #[cfg(feature = "profile")]
+        {
+            for _ in 0..iterations {
+                crate::profile::spc_opcode(opcode);
+                crate::profile::spc_opcode(0xf0);
+            }
+            crate::profile::add(crate::profile::SpcRead, (iterations * (period - 2)) as u64);
+        }
+        self.tick(bus, (iterations * period) as u8);
     }
 
     pub(super) fn tick(&mut self, bus: &mut SpcBus, cycles: u8) {

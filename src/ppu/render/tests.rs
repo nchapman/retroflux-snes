@@ -173,6 +173,42 @@ fn columns(mode: u8, layer: usize) -> Ppu {
 }
 
 #[test]
+fn offset_columns_match_scanline_flushes_across_scroll_and_tile_boundaries() {
+    for mode in [2, 4, 6] {
+        let render = |single_line| {
+            let mut ppu = columns(mode, 0);
+            let vertical = if mode == 4 { 0x2000 } else { 0x2020 };
+            // Neighbouring columns cross into the next tile on different lines.
+            word(&mut ppu, vertical, 0xa003);
+            word(&mut ppu, vertical + 1, 0xa006);
+            word(&mut ppu, 0x1021, 1);
+            word(&mut ppu, 0x1022, 1);
+            hide(&mut ppu, 11, 14);
+            ppu.start_frame();
+            for y in 0..19 {
+                ppu.bg[0].h_offset = if y < 6 { 0 } else { 3 };
+                ppu.bg[2].h_offset = if y < 10 { 0 } else { 8 };
+                ppu.bg[2].v_offset = if y < 14 { 0 } else { 8 };
+                ppu.render_line(y);
+                if single_line {
+                    ppu.flush();
+                }
+            }
+            ppu.flush();
+            ppu
+        };
+        let batched = render(false);
+        let single = render(true);
+        assert!(single.screen[..19 * 256].iter().any(|&pixel| pixel != 0));
+        assert_eq!(
+            &batched.screen[..19 * 256],
+            &single.screen[..19 * 256],
+            "mode {mode}"
+        );
+    }
+}
+
+#[test]
 fn offset_window_resuming_mid_tile_keeps_the_same_scroll_entry() {
     let mut ppu = columns(2, 0);
     ppu.bg[0].h_offset = 3;

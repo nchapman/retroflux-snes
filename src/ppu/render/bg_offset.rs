@@ -127,6 +127,7 @@ struct Rows {
 
 /// Scroll of the layer and of BG3 on a line, BG3's vertical scroll
 /// being one unit lower than the captured value.
+#[derive(PartialEq, Eq)]
 struct Scroll {
     /// The layer's own offsets: (vertical, horizontal).
     own: (u32, u32),
@@ -234,7 +235,13 @@ pub(super) fn draw_offset(pass: &mut Pass<'_>, ctx: &Ctx<'_>, spec: BgSpec, enab
     let offset_map = OffsetMap::new(&ctx.frame.bg[2], &spec);
     for region in ctx.regions(spec.layer, enable_math) {
         let layer = layer(ctx, &region, &spec);
-        for y in ctx.start_y..=ctx.end_y {
+        let mut y = ctx.start_y;
+        while y <= ctx.end_y {
+            let scroll = Scroll::new(ctx.frame.lines, y, spec.layer);
+            let mut end = y + 1;
+            while end <= ctx.end_y && Scroll::new(ctx.frame.lines, end, spec.layer) == scroll {
+                end += 1;
+            }
             let line = Line {
                 layer: &layer,
                 map: &map,
@@ -245,40 +252,51 @@ pub(super) fn draw_offset(pass: &mut Pass<'_>, ctx: &Ctx<'_>, spec: BgSpec, enab
                 index: spec.layer,
                 mosaic: 0,
             };
-            draw_line(pass, &offset_map, &line);
+            draw_columns(pass, &offset_map, &line, &scroll, end);
+            y = end;
         }
     }
 }
 
-/// Draw one line of an offset-per-tile layer, column by column.
-fn draw_line(pass: &mut Pass<'_>, offset_map: &OffsetMap, line: &Line<'_>) {
-    let scroll = line.scroll();
+/// With both scrolls fixed, each column keeps its offsets throughout
+/// the run. Its vertical offset determines its own tile boundaries.
+fn draw_columns(
+    pass: &mut Pass<'_>,
+    offset_map: &OffsetMap,
+    line: &Line<'_>,
+    scroll: &Scroll,
+    end: usize,
+) {
     let rows = offset_map.rows(scroll.bg2_v);
     let mut left = line.region.left;
     while left < line.region.right {
-        let Entry {
-            v_offset,
-            h_offset,
-            entry,
-            style,
-        } = line.entry(offset_map, &rows, &scroll, left);
-        let start_line = line.start_line(v_offset);
-        let h_pos = (h_offset + left as u32) & line.map.tiles.offset_mask;
-        let l = h_pos & 7;
-        let w = (8 - l).min((line.region.right - left) as u32);
-        pass.draw_tile(TileRun {
-            tile: line.layer.tile(entry),
-            x0: left as i32 - l as i32,
-            y0: line.y * WIDTH,
-            start: l as usize,
-            end: (l + w) as usize,
-            start_line,
-            lines: 1,
-            hflip: entry & H_FLIP != 0,
-            vflip: entry & V_FLIP != 0,
-            style,
-        });
-        left += w as usize;
+        let (v_offset, h_offset) = scroll.column(line.layer.vram, offset_map, &rows, left);
+        let l = (h_offset as usize + left) & 7;
+        let w = (8 - l).min(line.region.right - left);
+        let mut y = line.y;
+        while y < end {
+            let sample = Line {
+                sample_y: y,
+                ..*line
+            };
+            let (entry, style) = sample.tile_entry(v_offset, h_offset, left);
+            let start_line = sample.start_line(v_offset);
+            let lines = (8 - start_line).min(end - y);
+            pass.draw_tile(TileRun {
+                tile: line.layer.tile(entry),
+                x0: left as i32 - l as i32,
+                y0: y * WIDTH,
+                start: l,
+                end: l + w,
+                start_line,
+                lines,
+                hflip: entry & H_FLIP != 0,
+                vflip: entry & V_FLIP != 0,
+                style,
+            });
+            y += lines;
+        }
+        left += w;
     }
 }
 

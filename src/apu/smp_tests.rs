@@ -166,6 +166,59 @@ fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
     assert!(bus.trace.unwrap().events.len() > 100);
 }
 
+#[test]
+fn timer_polling_matches_interpreter_at_every_deadline() {
+    for code in [&[0xe4, 0xff, 0xf0, 0xfc][..], &[0xec, 0xfd, 0, 0xf0, 0xfb]] {
+        for (enabled, target) in [(0, 0), (5, 1), (5, 4), (5, 0)] {
+            let setup = || {
+                let (cpu, mut bus) = fixture(code[0], code[1]);
+                bus.ram[0x200..0x200 + code.len()].copy_from_slice(code);
+                bus.write(0xfa, target);
+                bus.write(0xfc, target);
+                bus.write(0xf1, enabled);
+                (cpu, bus)
+            };
+            for cycles in 1..=150 {
+                let (mut fast, mut bus) = setup();
+                let (mut slow, mut other) = setup();
+                fast.run(cycles, &mut bus);
+                interpret(&mut slow, &mut other, cycles);
+                assert_eq!(fast, slow, "cycles {cycles}, target {target}");
+                assert_eq!(bus.now, other.now);
+                assert_eq!(bus.dsp_clock, other.dsp_clock);
+                assert_eq!(bus.timers, other.timers);
+            }
+        }
+    }
+}
+
+#[test]
+fn relocated_direct_page_reads_ram_instead_of_a_timer() {
+    let (mut cpu, mut bus) = fixture(0xe4, 0xfe);
+    bus.ram[0x202..0x204].copy_from_slice(&[0xf0, 0xfc]);
+    bus.ram[0x1fe] = 42;
+    cpu.psw |= super::P | super::Z;
+    cpu.pc = 0x202;
+    cpu.run(11, &mut bus);
+    assert_eq!(cpu.a, 42);
+    assert_eq!(cpu.pc, 0x205);
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn timer_polling_counts_all_fetches_and_reads() {
+    let (mut cpu, mut bus) = fixture(0xe4, 0xff);
+    bus.ram[0x202..0x204].copy_from_slice(&[0xf0, 0xfc]);
+    bus.write(0xf1, 0);
+    crate::profile::reset();
+    cpu.run(63, &mut bus);
+    let counts = crate::profile::take();
+    assert_eq!(counts["spc700.opcode.e4"], 9);
+    assert_eq!(counts["spc700.opcode.f0"], 9);
+    assert_eq!(counts["spc700.cycles"], 63);
+    assert_eq!(counts["spc700.bus_read_bytes"], 45);
+}
+
 #[cfg(feature = "profile")]
 #[test]
 fn profile_counts_fetch_but_not_resume() {
