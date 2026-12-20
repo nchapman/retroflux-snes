@@ -173,6 +173,45 @@ fn columns(mode: u8, layer: usize) -> Ppu {
 }
 
 #[test]
+fn short_indexed_flushes_match_full_tile_runs_with_flips_and_clipping() {
+    for mode in [1, 5] {
+        let render = |batch| {
+            let mut ppu = columns(mode, 0);
+            ppu.ts = 1;
+            ppu.bg[0].h_offset = 5;
+            hide(&mut ppu, 13, 29);
+            // Distinguish rows, horizontal phases and transparent dots.
+            for row in 0..8 {
+                word(&mut ppu, 0x4010 + row, 0x4081_u16.rotate_left(row as u32));
+            }
+            for x in 0..32 {
+                word(&mut ppu, 0x1000 + x, 1 | ((x as u16 & 3) << 14));
+            }
+            ppu.start_frame();
+            for line in 0..8 {
+                ppu.render_line(line);
+                if (line + 1) % batch == 0 {
+                    ppu.flush();
+                }
+            }
+            ppu.end_frame(8);
+            ppu
+        };
+        let full = render(8);
+        let expected = &full.pictures()[0].pixels;
+        assert!(expected.iter().any(|&pixel| pixel != 0));
+        for batch in [1, 2] {
+            let short = render(batch);
+            assert_eq!(
+                &short.pictures()[0].pixels,
+                expected,
+                "mode {mode}, batch {batch}"
+            );
+        }
+    }
+}
+
+#[test]
 fn offset_columns_match_scanline_flushes_across_scroll_and_tile_boundaries() {
     for mode in [2, 4, 6] {
         let render = |single_line| {

@@ -501,8 +501,7 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
         let l = h_pos & 7;
         let w = (8 - l).min(width as u32);
         x -= l as i32;
-        draw_entry(
-            pass,
+        pass.draw_tile(entry_run(
             run,
             address,
             h_tile,
@@ -512,15 +511,18 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
                 start: l,
                 end: l + w,
             },
-        );
+        ));
         (address, h_tile) = tiles.step(address, h_tile, b1, b2);
         x += 8;
         width -= w as usize;
     }
 
+    // Mid-frame palette writes can flush just one or two scanlines.
+    // For complete columns the clipping is already done, and testing
+    // all eight rows for a blank tile costs more than decoding the rows.
+    assert!(run.layer.vram.len() >= 65536);
     while width >= 8 {
-        draw_entry(
-            pass,
+        let tile = entry_run(
             run,
             address,
             h_tile,
@@ -531,6 +533,23 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
                 end: 8,
             },
         );
+        if run.count <= 2
+            && let Some(indices) = &mut pass.indices
+        {
+            let pos = tile.y0 + x as usize;
+            super::tile::draw_indexed_row(&tile, tile.start_line, pos, indices, pass.db);
+            if run.count == 2 {
+                super::tile::draw_indexed_row(
+                    &tile,
+                    tile.start_line + 1,
+                    pos + WIDTH,
+                    indices,
+                    pass.db,
+                );
+            }
+        } else {
+            pass.draw_tile(tile);
+        }
         (address, h_tile) = tiles.step(address, h_tile, b1, b2);
         x += 8;
         width -= 8;
@@ -538,14 +557,13 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
 
     if width != 0 {
         let end = width as u32;
-        draw_entry(
-            pass,
+        pass.draw_tile(entry_run(
             run,
             address,
             h_tile,
             halves,
             Columns { x, start: 0, end },
-        );
+        ));
     }
 }
 
@@ -557,17 +575,17 @@ struct Columns {
     end: u32,
 }
 
-/// Draw the columns `start..end` of one tilemap entry.
-fn draw_entry(
-    pass: &mut Pass<'_>,
-    run: &Run<'_>,
+/// Select the columns `start..end` of one tilemap entry.
+#[inline(always)]
+fn entry_run<'a>(
+    run: &'a Run<'_>,
     address: usize,
     h_tile: u32,
     halves: (u16, u16),
     columns: Columns,
-) {
+) -> TileRun<'a> {
     let (entry, style) = run.map.entry(run.layer, address, h_tile, halves);
-    pass.draw_tile(TileRun {
+    TileRun {
         tile: run.layer.tile(entry),
         x0: columns.x,
         y0: run.y * WIDTH,
@@ -578,7 +596,7 @@ fn draw_entry(
         hflip: entry & H_FLIP != 0,
         vflip: entry & V_FLIP != 0,
         style,
-    });
+    }
 }
 
 /// Draw a layer with mosaic enabled.

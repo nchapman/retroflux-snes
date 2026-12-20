@@ -364,10 +364,7 @@ impl Pass<'_> {
 /// Eight independent lanes for full-width rows. Each lane keeps its
 /// palette index and tagged priority together until the final lookup.
 fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], depth: &mut [u8]) {
-    // Guard bits keep the depth subtraction and nonzero test inside
-    // individual bytes. A depth wins on equality with z1 - 1.
-    const ONES: u64 = 0x0101_0101_0101_0101;
-    const HIGH: u64 = ONES * 0x80;
+    assert!(run.tile.vram.len() >= 65536);
     // Test all eight rows together. Transparent tilemap fills are common,
     // and need neither the per-plane expansion nor any screen access.
     let source = &run.tile.vram[run.tile.addr..];
@@ -379,30 +376,42 @@ fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], depth: &mut 
     if blank && run.tile.hires.is_none() {
         return;
     }
+    for l in 0..run.lines {
+        draw_indexed_row(run, run.start_line + l, base + l * WIDTH, indices, depth);
+    }
+}
+
+#[inline(always)]
+pub(super) fn draw_indexed_row(
+    run: &TileRun<'_>,
+    y: usize,
+    pos: usize,
+    indices: &mut [u8],
+    depth: &mut [u8],
+) {
+    // Guard bits keep the depth subtraction and nonzero test inside
+    // individual bytes. A depth wins on equality with z1 - 1.
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = ONES * 0x80;
     let limit = u64::from(0x80 | (run.style.z1 - 1)) * ONES;
     let tag = u64::from(run.style.tagged_depth()) * ONES;
     let palette = u64::from(run.style.base) * ONES;
-    assert!(run.tile.vram.len() >= 65536);
-    for l in 0..run.lines {
-        let y = run.start_line + l;
-        let mut pixels = u64::from_le_bytes(run.tile.row(if run.vflip { 7 - y } else { y }));
-        if pixels == 0 {
-            continue;
-        }
-        if run.hflip {
-            pixels = pixels.swap_bytes();
-        }
-        let pos = base + l * WIDTH;
-        let dst = &mut indices[pos..pos + 8];
-        let z = &mut depth[pos..pos + 8];
-        let old_z = u64::from_le_bytes(z[..].try_into().unwrap());
-        let priority = limit - (old_z & (ONES * 0x3f));
-        let opaque = ((pixels & !HIGH) + !HIGH) | pixels;
-        let mask = ((priority & opaque & HIGH) >> 7) * 255;
-        let old = u64::from_le_bytes(dst[..].try_into().unwrap());
-        z.copy_from_slice(&((tag & mask) | (old_z & !mask)).to_le_bytes());
-        dst.copy_from_slice(&(((palette | pixels) & mask) | (old & !mask)).to_le_bytes());
+    let mut pixels = u64::from_le_bytes(run.tile.row(if run.vflip { 7 - y } else { y }));
+    if pixels == 0 {
+        return;
     }
+    if run.hflip {
+        pixels = pixels.swap_bytes();
+    }
+    let dst = &mut indices[pos..pos + 8];
+    let z = &mut depth[pos..pos + 8];
+    let old_z = u64::from_le_bytes(z[..].try_into().unwrap());
+    let priority = limit - (old_z & (ONES * 0x3f));
+    let opaque = ((pixels & !HIGH) + !HIGH) | pixels;
+    let mask = ((priority & opaque & HIGH) >> 7) * 255;
+    let old = u64::from_le_bytes(dst[..].try_into().unwrap());
+    z.copy_from_slice(&((tag & mask) | (old_z & !mask)).to_le_bytes());
+    dst.copy_from_slice(&(((palette | pixels) & mask) | (old & !mask)).to_le_bytes());
 }
 
 /// Where and how to draw tile rows.
