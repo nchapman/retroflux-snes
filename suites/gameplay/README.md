@@ -19,9 +19,7 @@ The last two commands test the candidate. The single case is for triage;
 only the full acceptance run can establish a match for this revision.
 After verifying parity, use
 `mise run bench:suite -- --suite ntsc --trials 3` to time the candidate export.
-The pinned Lab measures speed only. With a trusted newer Lab selected via
-`RETROFLUX_LAB` that lists both flags in `suite bench --help`, append
-`--paired --verify-first` to require a match before timing both cores.
+Append `--paired --verify-first` to require a match before timing both cores.
 
 For a reference control, run from the project root:
 
