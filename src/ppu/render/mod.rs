@@ -93,6 +93,10 @@ impl Frame<'_> {
         matches!(self.bg_mode, 5 | 6)
     }
 
+    fn direct_color(&self) -> bool {
+        self.cgwsel & 1 != 0 && matches!(self.bg_mode, 3 | 4 | 7)
+    }
+
     fn math_sourced(&self) -> bool {
         self.cgwsel & 0x30 != 0x30
             && self.cgwsel & 2 != 0
@@ -123,8 +127,9 @@ pub(crate) struct Renderer {
     objects: Objects,
     /// Odd OAM address/flip at the last evaluation, not at the next flush.
     evaluated_rotation: bool,
-    /// Main and sub passes share this temporary palette-index buffer.
+    /// Preserve main winners while rendering deferred subscreen operands.
     indices: Box<[u8; SIZE]>,
+    sub_indices: Box<[u8; SIZE]>,
     /// Depth buffer of the main screen.
     zbuf: Box<[u8; SIZE]>,
     /// Sub screen pixels.
@@ -147,7 +152,7 @@ pub(crate) struct Renderer {
 crate::state::record!(Renderer {
     evaluated_rotation, even, wide, fixed_colour, range_time_over,
 } skip {
-    colors, snapshot, clip, objects, indices, zbuf, sub_screen, sub_z,
+    colors, snapshot, clip, objects, indices, sub_indices, zbuf, sub_screen, sub_z,
 });
 
 impl Renderer {
@@ -160,6 +165,7 @@ impl Renderer {
             objects: Objects::new(),
             evaluated_rotation: false,
             indices: boxed_array(0),
+            sub_indices: boxed_array(0),
             zbuf: boxed_array(0),
             sub_screen: crate::util::boxed_words(0),
             even: crate::util::boxed_words(0),
@@ -278,14 +284,19 @@ impl Renderer {
             && !frame.carry_effects()
             && frame.tm == frame.ts
             && self.clip[0] == self.clip[1];
-        if !duplicate && (frame.interleaved() || math_sourced) {
+        let defer = math_sourced && !frame.interleaved() && !frame.direct_color();
+        if !duplicate && !defer && (frame.interleaved() || math_sourced) {
             #[cfg(feature = "profile")]
             crate::profile::add(crate::profile::Subscreen, (end_y + 1 - start_y) as u64);
             self.render_screen(frame, start_y, end_y, true, screen);
         }
         #[cfg(feature = "profile")]
         crate::profile::mode_lines(frame.bg_mode, (end_y + 1 - start_y) as u64);
-        self.render_screen(frame, start_y, end_y, false, screen);
+        if defer {
+            self.render_deferred(frame, start_y, end_y, screen);
+        } else {
+            self.render_screen(frame, start_y, end_y, false, screen);
+        }
         if self.wide && (!frame.interleaved() || duplicate) {
             // Low-resolution lines still span the latched output width.
             self.even[rows.clone()].copy_from_slice(&screen[rows]);
@@ -294,15 +305,41 @@ impl Renderer {
         }
     }
 
-    /// Draw every enabled layer of one screen.
-    fn render_screen(
+    // Indexed drawing records winners without reading the operand plane.
+    // Wait until those winners are known before building that plane.
+    fn render_deferred(
         &mut self,
         frame: &Frame<'_>,
         start_y: usize,
         end_y: usize,
-        sub: bool,
         screen: &mut [u16],
     ) {
+        let (mut pass, ctx, objects) = self.screen_pass(frame, start_y, end_y, false, screen);
+        pass.indices.as_mut().unwrap()[start_y * WIDTH..(end_y + 1) * WIDTH].fill(0);
+        Self::draw_layers(&mut pass, &ctx, objects, frame.tm, false);
+        let depth = &pass.db[start_y * WIDTH..(end_y + 1) * WIDTH];
+        let backdrop = frame.cgadsub & 0x20 != 0;
+        let needed = depth
+            .iter()
+            .any(|&z| z & tile::MATH != 0 || (backdrop && z == 0));
+        if needed {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Subscreen, (end_y + 1 - start_y) as u64);
+            self.render_screen(frame, start_y, end_y, true, screen);
+        }
+        let (mut pass, ctx, _) = self.screen_pass(frame, start_y, end_y, false, screen);
+        let indices = pass.indices.take().unwrap();
+        indexed::resolve(&mut pass, &ctx, indices);
+    }
+
+    fn screen_pass<'a>(
+        &'a mut self,
+        frame: &'a Frame<'a>,
+        start_y: usize,
+        end_y: usize,
+        sub: bool,
+        screen: &'a mut [u16],
+    ) -> (Pass<'a>, Ctx<'a>, &'a Objects) {
         let (draw, depth, sub_pixels, sub_depth) = if sub {
             (
                 &mut self.sub_screen[..],
@@ -318,17 +355,19 @@ impl Renderer {
                 &self.sub_z[..],
             )
         };
-        let direct = frame.cgwsel & 1 != 0 && matches!(frame.bg_mode, 3 | 4 | 7);
+        let direct = frame.direct_color();
         let carry_effects = !sub && frame.carry_effects();
         // A sprite-only operand screen is sparse. Resolve its dots as
         // they are written; the main pass ignores pixels with zero depth.
         let sprites_only = sub && !frame.interleaved() && frame.ts & 0x1f == 0x10;
         let indexed = !direct && !carry_effects && !sprites_only;
-        if indexed {
-            self.indices[start_y * WIDTH..(end_y + 1) * WIDTH].fill(0);
-        }
-        let mut pass = Pass {
-            indices: indexed.then_some(&mut self.indices[..]),
+        let indices = if sub {
+            &mut self.sub_indices
+        } else {
+            &mut self.indices
+        };
+        let pass = Pass {
+            indices: indexed.then_some(&mut indices[..]),
             s: draw,
             db: depth,
             sub: sub_pixels,
@@ -355,16 +394,43 @@ impl Renderer {
             start_y,
             end_y,
         };
-        let layers = if sub { frame.ts } else { frame.tm };
+        (pass, ctx, &self.objects)
+    }
 
+    fn draw_layers(
+        pass: &mut Pass<'_>,
+        ctx: &Ctx<'_>,
+        objects: &Objects,
+        layers: u8,
+        sprites_only: bool,
+    ) {
         if layers & 0x10 != 0 {
-            let math = ctx.math.filter(|_| frame.cgadsub & 0x10 != 0);
-            obj::draw_objs(&mut pass, &self.objects, &ctx, math);
+            let math = ctx.math.filter(|_| ctx.frame.cgadsub & 0x10 != 0);
+            obj::draw_objs(pass, objects, ctx, math);
         }
+        if !sprites_only {
+            bg::draw_backgrounds(pass, ctx, layers);
+        }
+    }
+
+    fn render_screen(
+        &mut self,
+        frame: &Frame<'_>,
+        start_y: usize,
+        end_y: usize,
+        sub: bool,
+        screen: &mut [u16],
+    ) {
+        let (mut pass, ctx, objects) = self.screen_pass(frame, start_y, end_y, sub, screen);
+        if let Some(indices) = &mut pass.indices {
+            indices[start_y * WIDTH..(end_y + 1) * WIDTH].fill(0);
+        }
+        let layers = if sub { frame.ts } else { frame.tm };
+        let sprites_only = sub && !frame.interleaved() && frame.ts & 0x1f == 0x10;
+        Self::draw_layers(&mut pass, &ctx, objects, layers, sprites_only);
         if sprites_only {
             return;
         }
-        bg::draw_backgrounds(&mut pass, &ctx, layers);
 
         if let Some(indices) = pass.indices.take() {
             indexed::resolve(&mut pass, &ctx, indices);
@@ -378,7 +444,7 @@ impl Renderer {
                 math.filter(|_| mode & DO_MATH != 0),
                 mode & DRAW_COLORS == 0,
             );
-            let style = Style::new(&self.colors.screen, BACKDROP_DEPTH, BACKDROP_DEPTH, effect)
+            let style = Style::new(&ctx.colors.screen, BACKDROP_DEPTH, BACKDROP_DEPTH, effect)
                 .clipped(mode & DRAW_COLORS == 0);
             for y in start_y..=end_y {
                 let row = y * WIDTH;

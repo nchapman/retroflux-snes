@@ -6,7 +6,8 @@ use crate::ppu::{Ppu, render::math_op};
 fn profile_counts_supplied_sub_pixels_only_when_main_math_consumes_them() {
     let mut ppu = Ppu::new(false);
     ppu.forced_blanking = false;
-    ppu.tm = 1;
+    ppu.tm = 3;
+    ppu.bg[1].name_base = 0x2000; // Enabled, but transparent.
     ppu.ts = 1;
     ppu.cgwsel = 2;
     ppu.bg[0].sc_base = 0x400;
@@ -14,7 +15,7 @@ fn profile_counts_supplied_sub_pixels_only_when_main_math_consumes_them() {
     for (math, used, unused, pass) in [
         (1, 128, 0, "used"),
         (0x20, 0, 128, "no_overlap"),
-        (2, 0, 128, "no_math"),
+        (2, 0, 0, "no_math"),
         (0, 0, 0, ""),
     ] {
         ppu.cgadsub = math;

@@ -465,6 +465,39 @@ fn hires_mosaic_samples_the_even_dot_even_at_size_one() {
     }
 }
 
+#[test]
+fn last_main_dot_can_request_a_distinct_subscreen_operand() {
+    let mut ppu = scene(1);
+    ppu.ts = 2;
+    ppu.cgwsel = 2;
+    ppu.cgadsub = 1;
+    ppu.bg[0].sc_base = 0x400;
+    ppu.bg[1].sc_base = 0x400;
+    ppu.bg[1].name_base = 0x2000;
+    for row in 0..8 {
+        ppu.vram[2 * row] = 0xff; // Main index 1.
+        ppu.vram[0x4000 + 2 * row + 1] = 0xff; // Sub index 2.
+    }
+    hide(&mut ppu, 0, 254);
+    draw(&mut ppu);
+    reds(&ppu, 254, 0, &[0, 3]);
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn subscreen_requires_a_possible_consumer_or_interleaved_output() {
+    for (math, pseudo, lines) in [(2, false, 0), (1, false, 0), (0x20, false, 1), (2, true, 1)] {
+        let mut ppu = scene(1);
+        ppu.ts = 2;
+        ppu.cgwsel = 2;
+        ppu.cgadsub = math;
+        ppu.pseudo_hires = pseudo;
+        crate::profile::reset();
+        draw(&mut ppu);
+        assert_eq!(crate::profile::take_summary()["ppu.subscreen_lines"], lines);
+    }
+}
+
 #[cfg(feature = "profile")]
 #[test]
 fn profile_separates_screen_passes_blank_and_reused_lines() {
