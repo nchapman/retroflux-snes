@@ -22,6 +22,9 @@
 //!   Voice steps count V3c evaluations, even with zero envelope. Interpolations
 //!   exclude noise and silent envelopes; each BRR decode processes four samples.
 
+mod reuse;
+pub(crate) use reuse::{decode, vram_write};
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -61,6 +64,42 @@ counters! {
     Voices => "dsp.voice_steps",
     Interpolations => "dsp.interpolations",
     BrrDecodes => "dsp.brr_decodes",
+
+    DspVoiceZero => "dist.dsp.voice_path.zero_env",
+    DspVoiceNoise => "dist.dsp.voice_path.noise",
+    DspVoiceGaussian => "dist.dsp.voice_path.gaussian",
+    DspOutputSilent => "dist.dsp.voice_output.silent",
+    DspOutputNonzero => "dist.dsp.voice_output.nonzero",
+    DspSyncZero => "dist.dsp.sync_clocks.zero",
+    DspSyncSmall => "dist.dsp.sync_clocks.1-3",
+    DspSyncMedium => "dist.dsp.sync_clocks.4-31",
+    DspSyncLarge => "dist.dsp.sync_clocks.32plus",
+    DspEchoSilent => "dist.dsp.echo_input.silent",
+    DspEchoSignal => "dist.dsp.echo_input.signal",
+    CpuRoomBlocked => "dist.cpu.headroom.blocked",
+    CpuRoomShort => "dist.cpu.headroom.1-47",
+    CpuRoomOne => "dist.cpu.headroom.48-95",
+    CpuRoomFew => "dist.cpu.headroom.96-255",
+    CpuRoomLong => "dist.cpu.headroom.256plus",
+    RowBlank => "dist.ppu.indexed_rows.blank_tile",
+    RowCovered => "dist.ppu.indexed_rows.covered",
+    RowClear => "dist.ppu.indexed_rows.transparent",
+    RowMiss => "dist.ppu.indexed_rows.masked",
+    RowPartial => "dist.ppu.indexed_rows.partial",
+    RowFull => "dist.ppu.indexed_rows.full",
+    SubNoMath => "dist.ppu.sub_pass_pixels.no_math",
+    SubNoOverlap => "dist.ppu.sub_pass_pixels.no_overlap",
+    SubConsumed => "dist.ppu.sub_pass_pixels.used",
+    SubUsed => "dist.ppu.sub_usage.used",
+    SubUnused => "dist.ppu.sub_usage.unused",
+    VramSame => "dist.ppu.vram_write.unchanged",
+    VramChanged => "dist.ppu.vram_write.changed",
+    ReuseCold => "dist.ppu.row_reuse.cold",
+    ReuseInvalid => "dist.ppu.row_reuse.invalidated",
+    ReuseNear => "dist.ppu.row_reuse.1-8",
+    ReuseMid => "dist.ppu.row_reuse.9-64",
+    ReuseFar => "dist.ppu.row_reuse.65-512",
+    ReuseDistant => "dist.ppu.row_reuse.513plus",
 
     TileHeight1 => "dist.ppu.tile_height.1",
     TileHeight2 => "dist.ppu.tile_height.2",
@@ -221,6 +260,7 @@ pub(crate) fn spc_opcode(opcode: u8, n: u64) {
 
 /// Discard all work on this thread, e.g. after preroll.
 pub fn reset() {
+    reuse::clear();
     COUNTS.with(|counts| {
         for cell in counts
             .named
@@ -246,6 +286,7 @@ pub fn take_summary() -> BTreeMap<&'static str, u64> {
 }
 
 fn collect(opcodes: bool) -> BTreeMap<&'static str, u64> {
+    reuse::clear();
     COUNTS.with(|counts| {
         let mut result = BTreeMap::new();
         for &(id, name) in NAMES {

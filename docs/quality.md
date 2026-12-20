@@ -215,7 +215,7 @@ with paired release timings and parity checks.
 
 ### SNES work distributions
 
-`--features profile` adds 37 fixed series to both summary and single-case
+`--features profile` adds 72 fixed distribution series to both summary and single-case
 counts. Each `dist.<group>.<bucket>` is a count for one host step, including
 zero. Split at the **last** dot. Sum a bucket across the selected frames,
 then divide by the sum of its group for its share. Buckets within a group
@@ -234,6 +234,37 @@ cross-tabulation. Counters are collected once, not once per timing trial.
 | `spc700.backedge_pattern` | `mov_dp`, `mov_abs`, `compare`, `other` | Taken backward SPC700 conditional branch |
 | `spc700.backedge_target` | `timer`, `port`, `other` | Inferred data source of that loop |
 | `spc700.backedge_activity` | `executed`, `folded` | Interpreted branch or iteration represented by batching |
+| `ppu.indexed_rows` | `blank_tile`, `covered`, `transparent`, `masked`, `partial`, `full` | One full-width indexed row, classified by actual exit or winning mask |
+| `ppu.row_reuse` | `cold`, `invalidated`, `1-8`, `9-64`, `65-512`, `513plus` | One bitplane row decode request |
+| `ppu.vram_write` | `changed`, `unchanged` | One accepted VRAM port byte write |
+| `ppu.sub_usage` | `used`, `unused` | One supplied subscreen pixel in a non-interleaved indexed main resolve sourcing the subscreen |
+| `ppu.sub_pass_pixels` | `no_math`, `no_overlap`, `used` | All pixel positions in that resolve, classified together by whole-pass demand |
+| `cpu.headroom` | `blocked`, `1-47`, `48-95`, `96-255`, `256plus` | Scheduler budget in master clocks before each actual opcode fetch |
+| `dsp.sync_clocks` | `zero`, `1-3`, `4-31`, `32plus` | Requested clocks per DSP run call |
+| `dsp.voice_path` | `zero_env`, `noise`, `gaussian` | Voice output path before scaling |
+| `dsp.voice_output` | `silent`, `nonzero` | Same voice step after scaling, before channel volumes |
+| `dsp.echo_input` | `silent`, `signal` | Stereo FIR result before echo volume; silent requires both channels zero |
+
+Use Lab's **Work by game** or `profile breakdown --input map/capture.json
+--counter dist.ppu.sub_pass_pixels.no_math` to compare volume with share.
+The producer keeps dense v1 when possible, otherwise packs repeated counts
+as v2 runs. Neither form drops idle series. If the capture still exceeds
+32 MiB or 16,777,216 counter values, narrow the selection.
+
+`covered` means rejected **before** decode; `masked` means a nontransparent
+row wrote nothing. Both blank tiles and covered rows already avoid work.
+Reuse keys combine wrapped VRAM row address and bit depth before flipping
+or colouring. The first request per host step is cold. A changed byte of
+any contributing plane pair since the last request invalidates it, even
+if restored. Otherwise the gap counts requests (immediate repeat = 1),
+not distinct keys, cache hits or savings.
+
+Only `no_math` has no active math anywhere in the pass. In `no_overlap`
+math was active but no supplied pixel coincided with it. Even a single
+consumed pixel places the entire pass in `used`. Do not infer skippable
+passes from unused pixel counts alone. Likewise scheduler room ignores
+fetch eligibility, instruction effects and folded iterations; silence
+does not imply that DSP state or memory traffic can be skipped.
 
 Tile runs include ordinary and offset backgrounds and objects on either
 screen, before transparency/depth rejection. Mosaic cells and Mode 7 samples

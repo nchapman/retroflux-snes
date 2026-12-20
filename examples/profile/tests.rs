@@ -180,7 +180,7 @@ fn instrument_excludes_preroll_and_preserves_digest() -> Result<(), CoreError> {
     let counters = tail["counters"].as_object().unwrap();
     assert_eq!(
         counters.keys().filter(|k| k.starts_with("dist.")).count(),
-        37
+        72
     );
     assert!(counters.values().any(|v| v[0].as_u64().unwrap() > 0));
     for (key, values) in counters {

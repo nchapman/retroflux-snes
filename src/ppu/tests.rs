@@ -489,6 +489,21 @@ fn mode7_product_sign_extends_both_parameters() {
     assert_eq!(ppu.read_reg(0x2136), 0x01);
 }
 
+#[cfg(feature = "profile")]
+#[test]
+fn profile_vram_counts_only_landed_writes() {
+    let mut ppu = Ppu::new(false);
+    ppu.forced_blanking = false;
+    ppu.block_invalid_vram = true;
+    crate::profile::reset();
+    for (value, line) in [(1, 100), (9, 300), (9, 300)] {
+        ppu.write_reg(value, 0x2119, 0, line, 224);
+    }
+    let counts = crate::profile::take_summary();
+    assert_eq!(counts["dist.ppu.vram_write.changed"], 1);
+    assert_eq!(counts["dist.ppu.vram_write.unchanged"], 1);
+}
+
 #[test]
 fn dropped_vram_writes_outside_blanking_advance_like_written_ones() {
     // A dropped write leaves VRAM alone but advances the address after

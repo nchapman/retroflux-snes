@@ -92,6 +92,20 @@ class DriverTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 driver.append_pass(report, selection(), [bad], self.args, 'instrument')
 
+    def test_pack_only_when_needed_and_keep_noisy_counters_dense(self):
+        counts = {'idle': [0] * 30, 'noisy': [0, 1] * 15, 'phase': [7] * 10 + [2] * 20}
+        capture = dict(schema='retroflux.profile.v1', cases=[dict(counters=counts)])
+        self.assertEqual(json.loads(driver.encode_capture(capture)), capture)
+        with patch.object(driver, 'MAX_CAPTURE', len(driver.compact(capture)) - 1):
+            packed = json.loads(driver.encode_capture(capture))
+        self.assertEqual(packed['schema'], 'retroflux.profile.v2')
+        self.assertEqual(packed['cases'][0]['counters'],
+                         {'idle': {'runs': [30, 0]}, 'noisy': [0, 1] * 15, 'phase': {'runs': [10, 7, 20, 2]}})
+        with patch.object(driver, 'MAX_CAPTURE', 179), self.assertRaisesRegex(ValueError, 'counter cells'):
+            driver.encode_capture(capture)
+        with patch.object(driver, 'MAX_CAPTURE', 180), self.assertRaisesRegex(ValueError, '32 MiB'):
+            driver.encode_capture(dict(capture, revision='r' * 180))
+
     def test_opcode_detail_is_for_individual_routes(self):
         counters = {'cpu.instructions': [2, 3], 'cpu.opcode.ea': [2, 3], 'cpu.opcode.00': [0, 0]}
         for case, keys in [('probe', ['cpu.instructions', 'cpu.opcode.ea']), (None, ['cpu.instructions'])]:

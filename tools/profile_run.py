@@ -143,15 +143,49 @@ def capture(args, data, temp):
     return candidate, before if base else None
 
 
+MAX_CAPTURE = 32 * 1024 * 1024
+
+
+def pack_series(values):
+    runs = []
+    for value in values:
+        if runs and runs[-1] == value:
+            runs[-2] += 1
+        else:
+            runs.extend((1, value))
+    packed = {'runs': runs}
+    return packed if len(compact(packed)) < len(compact(values)) else values
+
+
+def encode_capture(capture):
+    cells = sum(len(series) for case in capture['cases'] for series in case['counters'].values())
+    if cells > MAX_CAPTURE // 2:
+        raise ValueError('Too many counter cells; select a shorter window or one case')
+    data = compact(capture)
+    if len(data) <= MAX_CAPTURE:
+        return data
+    # Keep small captures compatible with older readers. Never drop idle
+    # buckets or thin out frames to make a suite fit.
+    cases = [dict(case, counters={key: pack_series(values)
+                                  for key, values in case['counters'].items()})
+             for case in capture['cases']]
+    data = compact(dict(capture, schema='retroflux.profile.v2', cases=cases))
+    if len(data) > MAX_CAPTURE:
+        raise ValueError('Capture exceeds 32 MiB; select fewer trials, frames or cases')
+    return data
+
+
 def publish(directory, candidate, base):
+    current = encode_capture(candidate)
+    previous = encode_capture(base) if base else None
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     path = directory / 'capture.json'
-    path.write_bytes(compact(candidate))
+    path.write_bytes(current)
     cmd = [*LAB, 'profile', 'compare' if base else 'report', '--input', path,
            '--output', directory / 'report.json', '--html', directory / 'index.html']
     if base:
         path = directory / 'base.json'
-        path.write_bytes(compact(base))
+        path.write_bytes(previous)
         cmd.extend(['--base', path])
     subprocess.run(cmd, cwd=ROOT, check=True)
     print(f"{len(candidate['cases'])} routes · {directory / 'index.html'}")

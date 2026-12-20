@@ -293,6 +293,21 @@ impl Cpu {
             }
             #[cfg(any(not(feature = "trace"), feature = "profile"))]
             let pc = self.pc;
+            #[cfg(feature = "profile")]
+            {
+                use crate::profile::*;
+                // One sample per dispatch, even when tracing prevents folding.
+                // Before fetch, slow_fetch still describes the previous opcode.
+                let remaining = budget - (sys.clock.absolute - start);
+                let bucket = match self.scheduler_budget(sys, remaining) {
+                    0 => CpuRoomBlocked,
+                    1..=47 => CpuRoomShort,
+                    48..=95 => CpuRoomOne,
+                    96..=255 => CpuRoomFew,
+                    _ => CpuRoomLong,
+                };
+                add(bucket, 1);
+            }
             let opcode = self.fetch_opcode(sys);
             #[cfg(feature = "profile")]
             crate::profile::cpu_opcode(opcode, 1);
@@ -392,17 +407,25 @@ impl Cpu {
         );
     }
 
-    /// Clocks available for an uninterrupted batch, strictly before the
-    /// first scheduler or interrupt deadline.
     #[cfg(not(feature = "trace"))]
     fn batch_budget(&self, sys: &System, remaining: u64) -> i32 {
+        if sys.slow_fetch {
+            return 0;
+        }
+        self.scheduler_budget(sys, remaining)
+    }
+
+    /// Clocks available strictly before the first scheduler or interrupt
+    /// deadline, independent of opcode and fetch eligibility.
+    #[cfg(any(not(feature = "trace"), feature = "profile"))]
+    #[inline]
+    fn scheduler_budget(&self, sys: &System, remaining: u64) -> i32 {
         let clock = &sys.clock;
         if clock.frame_end
             // WAI wakes even on a masked IRQ. Otherwise a stable masked
             // line has no effect until a deadline or a status change.
             || (clock.irq_line && (self.waiting_for_interrupt || self.p & IRQ_DISABLE == 0))
             || sys.cpu_irq_changing != 0
-            || sys.slow_fetch
             || sys.dma_active()
         {
             return 0;

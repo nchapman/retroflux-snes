@@ -452,6 +452,17 @@ impl Dsp {
 
     /// Advance `clocks` clocks, reading and writing the shared RAM.
     pub(crate) fn run(&mut self, clocks: u32, ram: &mut [u8; 0x10000]) {
+        #[cfg(feature = "profile")]
+        {
+            use crate::profile::{self, DspSyncLarge, DspSyncMedium, DspSyncSmall, DspSyncZero};
+            let bucket = match clocks {
+                0 => DspSyncZero,
+                1..=3 => DspSyncSmall,
+                4..=31 => DspSyncMedium,
+                _ => DspSyncLarge,
+            };
+            profile::add(bucket, 1);
+        }
         let mut remaining = clocks;
         let mut phase = self.phase;
         while remaining != 0 {
@@ -759,15 +770,31 @@ impl Dsp {
         }
 
         self.t_output = if v.env == 0 {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::DspVoiceZero, 1);
             0
         } else {
             let output = if self.t_non & vbit != 0 {
+                #[cfg(feature = "profile")]
+                crate::profile::add(crate::profile::DspVoiceNoise, 1);
                 (self.noise * 2) as i16 as i32
             } else {
+                #[cfg(feature = "profile")]
+                crate::profile::add(crate::profile::DspVoiceGaussian, 1);
                 Self::interpolate(v)
             };
             (output * v.env) >> 11 & !1
         };
+        #[cfg(feature = "profile")]
+        {
+            use crate::profile::{self, DspOutputNonzero, DspOutputSilent};
+            let output = if self.t_output == 0 {
+                DspOutputSilent
+            } else {
+                DspOutputNonzero
+            };
+            profile::add(output, 1);
+        }
         v.t_envx_out = (v.env >> 4) as u8;
 
         if self.regs[R_FLG] & 0x80 != 0 || self.t_brr_header & 3 == 1 {
@@ -1034,6 +1061,17 @@ impl Dsp {
             value = value as i16 as i32;
             value += self.calc_fir(7, ch) as i16 as i32;
             self.t_echo_in[ch] = clamp16(value) & !1;
+        }
+        #[cfg(feature = "profile")]
+        {
+            use crate::profile::{self, DspEchoSignal, DspEchoSilent};
+            // Both FIR results are final, before either channel applies echo volume.
+            let input = if self.t_echo_in == [0, 0] {
+                DspEchoSilent
+            } else {
+                DspEchoSignal
+            };
+            profile::add(input, 1);
         }
     }
 

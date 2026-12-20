@@ -627,6 +627,7 @@ fn io_poll_batches_preserve_reads_and_charge_only_taken_back_edges() {
                 .remove("dist.cpu.backedge_activity.executed")
                 .unwrap();
             assert_eq!(folded + executed, edges);
+            counts.retain(|name, _| !name.starts_with("dist.cpu.headroom."));
         }
         assert_eq!(batch, single);
     }
@@ -1023,12 +1024,35 @@ fn windowed_opcode_checks_length_only_near_mapping_boundaries() {
 
 #[cfg(feature = "profile")]
 #[test]
+fn profile_headroom_precedes_fetch_and_stops_before_the_deadline() {
+    for (budget, until_event, bucket) in [
+        (512, 1, "blocked"),
+        (1, 513, "1-47"),
+        (512, 48, "1-47"),
+        (48, 513, "48-95"),
+        (512, 96, "48-95"),
+        (96, 513, "96-255"),
+        (512, 256, "96-255"),
+        (256, 513, "256plus"),
+    ] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, &[0xdb]); // STP
+        sys.clock.next_event = sys.clock.cycles + until_event;
+        sys.slow_fetch = true; // Previous instruction, not a scheduler constraint.
+        crate::profile::reset();
+        cpu.run(&mut sys, budget);
+        let counts = crate::profile::take_summary();
+        assert_eq!(counts[format!("dist.cpu.headroom.{bucket}").as_str()], 1);
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
 fn profile_counts_the_same_guest_work_with_and_without_batches() {
-    for (code, budget, instructions) in [
-        (&[0x18, 0x8a, 0x69, 1, 0xaa][..], 58, 4),
-        (&[0xcd, 0x20, 0, 0xd0, 0xfb], 216, 8),
-        (&[0xa5, 0x20, 0xc9, 0x80, 0x90, 0xfa], 186, 9),
-        (&[0xcb], 140, 10),
+    for (code, budget, instructions, dispatches) in [
+        (&[0x18, 0x8a, 0x69, 1, 0xaa][..], 58, 4, 1),
+        (&[0xcd, 0x20, 0, 0xd0, 0xfb], 216, 8, 2),
+        (&[0xa5, 0x20, 0xc9, 0x80, 0x90, 0xfa], 186, 9, 3),
+        (&[0xcb], 140, 10, 1),
     ] {
         let run = |single| {
             let (mut cpu, mut sys) = wait_machine(0x8000, code);
@@ -1047,12 +1071,19 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
             counts["cpu.opcode.cd"] + counts["cpu.opcode.a5"]
         );
         let mut single = run(true);
-        // Only the activity split can change with the interpreter budget.
+        // Dispatch headroom and the activity split depend on the interpreter budget.
         let edges = counts["cpu.opcode.d0"] + counts["cpu.opcode.90"];
         for (map, batched) in [
             (&mut counts, !cfg!(feature = "trace")),
             (&mut single, false),
         ] {
+            let samples: u64 = map
+                .iter()
+                .filter(|(name, _)| name.starts_with("dist.cpu.headroom."))
+                .map(|(_, count)| count)
+                .sum();
+            assert_eq!(samples, if batched { dispatches } else { instructions });
+            map.retain(|name, _| !name.starts_with("dist.cpu.headroom."));
             let folded = map.remove("dist.cpu.backedge_activity.folded").unwrap();
             let executed = map.remove("dist.cpu.backedge_activity.executed").unwrap();
             assert_eq!(executed + folded, edges);

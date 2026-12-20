@@ -6,6 +6,8 @@
 use super::{BLACK, COLOUR_WINDOW, Ctx, DO_MATH, DRAW_COLORS, Effect, Pass, WIDTH, tile::MATH};
 
 pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
+    #[cfg(feature = "profile")]
+    let mut demand = Demand::new(ctx);
     let clip = &ctx.clip[COLOUR_WINDOW];
     for region in 0..clip.count {
         let mode = clip.draw_mode[region];
@@ -35,17 +37,7 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
         for y in ctx.start_y..=ctx.end_y {
             let span = y * WIDTH + left..y * WIDTH + right;
             #[cfg(feature = "profile")]
-            {
-                use crate::profile::{self, Active, Indexed};
-                profile::add(Indexed, span.len() as u64);
-                if effect != Effect::None {
-                    let count = pass.db[span.clone()]
-                        .iter()
-                        .filter(|&&z| z & MATH != 0 || (z == 0 && backdrop_math))
-                        .count();
-                    profile::add(Active, count as u64);
-                }
-            }
+            demand.observe(pass, span.clone(), effect, backdrop_math);
             if effect == Effect::None {
                 for (out, &pixel) in pass.s[span.clone()].iter_mut().zip(&indices[span]) {
                     *out = palette[usize::from(pixel)];
@@ -106,6 +98,68 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     _ => blend!(effect, false),
                 }
             }
+        }
+    }
+    #[cfg(feature = "profile")]
+    demand.finish(ctx);
+}
+
+// Observed use is not the same as demand. Only a pass without any
+// active math is independent of all possible subscreen operands.
+#[cfg(feature = "profile")]
+struct Demand {
+    track_sub: bool,
+    active: bool,
+    used: bool,
+}
+
+#[cfg(feature = "profile")]
+impl Demand {
+    fn new(ctx: &Ctx<'_>) -> Self {
+        Self {
+            track_sub: ctx.math.is_some() && !ctx.frame.interleaved() && ctx.frame.math_sourced(),
+            active: false,
+            used: false,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        pass: &Pass<'_>,
+        span: std::ops::Range<usize>,
+        effect: Effect,
+        backdrop_math: bool,
+    ) {
+        use crate::profile::{self, Active, Indexed, SubUnused, SubUsed};
+        profile::add(Indexed, span.len() as u64);
+        let (mut active, mut supplied, mut used) = (0, 0, 0);
+        for pos in span {
+            let z = pass.db[pos];
+            let needs_math = effect != Effect::None && (z & MATH != 0 || (z == 0 && backdrop_math));
+            active += u64::from(needs_math);
+            if self.track_sub && pass.sub_z[pos] & 0x20 != 0 {
+                supplied += 1;
+                used += u64::from(needs_math);
+            }
+        }
+        profile::add(Active, active);
+        profile::add(SubUsed, used);
+        profile::add(SubUnused, supplied - used);
+        self.active |= active > 0;
+        self.used |= used > 0;
+    }
+
+    fn finish(self, ctx: &Ctx<'_>) {
+        use crate::profile::{self, SubConsumed, SubNoMath, SubNoOverlap};
+        if self.track_sub {
+            let bucket = if self.used {
+                SubConsumed
+            } else if self.active {
+                SubNoOverlap
+            } else {
+                SubNoMath
+            };
+            profile::add(bucket, ((ctx.end_y + 1 - ctx.start_y) * WIDTH) as u64);
         }
     }
 }

@@ -2,6 +2,40 @@ use super::*;
 use crate::ppu::{Ppu, render::math_op};
 
 #[test]
+#[cfg(feature = "profile")]
+fn profile_counts_supplied_sub_pixels_only_when_main_math_consumes_them() {
+    let mut ppu = Ppu::new(false);
+    ppu.forced_blanking = false;
+    ppu.tm = 1;
+    ppu.ts = 1;
+    ppu.cgwsel = 2;
+    ppu.bg[0].sc_base = 0x400;
+    ppu.vram[..16].fill(0xaa);
+    for (math, used, unused, pass) in [
+        (1, 128, 0, "used"),
+        (0x20, 0, 128, "no_overlap"),
+        (2, 0, 128, "no_math"),
+        (0, 0, 0, ""),
+    ] {
+        ppu.cgadsub = math;
+        ppu.recompute_clip_windows = true;
+        crate::profile::reset();
+        ppu.start_frame();
+        ppu.render_line(0);
+        ppu.flush();
+        let counts = crate::profile::take_summary();
+        assert_eq!(counts["dist.ppu.sub_usage.used"], used);
+        assert_eq!(counts["dist.ppu.sub_usage.unused"], unused);
+        for bucket in ["no_math", "no_overlap", "used"] {
+            assert_eq!(
+                counts[format!("dist.ppu.sub_pass_pixels.{bucket}").as_str()],
+                if pass == bucket { 256 } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
 fn indexed_windows_match_scalar_colour_math() {
     let mut ppu = Ppu::new(false);
     ppu.forced_blanking = false;

@@ -93,6 +93,13 @@ impl Frame<'_> {
         matches!(self.bg_mode, 5 | 6)
     }
 
+    fn math_sourced(&self) -> bool {
+        self.cgwsel & 0x30 != 0x30
+            && self.cgwsel & 2 != 0
+            && self.cgadsub & 0x3f != 0
+            && self.ts & 0x1f != 0
+    }
+
     fn interleaved(&self) -> bool {
         self.hires() || self.pseudo_hires
     }
@@ -263,10 +270,7 @@ impl Renderer {
             crate::profile::add(crate::profile::Reused, (end_y + 1 - start_y) as u64);
             return;
         }
-        let math_sourced = frame.cgwsel & 0x30 != 0x30
-            && frame.cgwsel & 2 != 0
-            && frame.cgadsub & 0x3f != 0
-            && frame.ts & 0x1f != 0;
+        let math_sourced = frame.math_sourced();
         // Without colour math, identical layers and windows yield the
         // same dot on both screens. The main depth bias is uniform.
         let duplicate = frame.pseudo_hires

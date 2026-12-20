@@ -122,4 +122,81 @@ fn profile_counts_voice_pipeline_across_partial_samples() {
     assert_eq!(counts["dsp.voice_steps"], 8 * 80);
     assert!((1..8 * 80).contains(&counts["dsp.interpolations"]));
     assert!(counts["dsp.brr_decodes"] > 0);
+    assert_eq!(
+        counts["dist.dsp.voice_path.gaussian"],
+        counts["dsp.interpolations"]
+    );
+    assert_eq!(
+        counts["dist.dsp.voice_path.zero_env"]
+            + counts["dist.dsp.voice_path.noise"]
+            + counts["dist.dsp.voice_path.gaussian"],
+        counts["dsp.voice_steps"]
+    );
+    assert_eq!(
+        counts["dist.dsp.voice_output.silent"] + counts["dist.dsp.voice_output.nonzero"],
+        counts["dsp.voice_steps"]
+    );
+    assert_eq!(
+        counts["dist.dsp.echo_input.silent"] + counts["dist.dsp.echo_input.signal"],
+        counts["dsp.samples"]
+    );
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_run_lengths_before_grouping() {
+    let mut dsp = Dsp::new();
+    let mut ram = [0; 0x10000];
+    crate::profile::reset();
+    for clocks in [0, 1, 3, 4, 8, 31, 32, 33, 64, 128] {
+        dsp.run(clocks, &mut ram);
+    }
+    let counts = crate::profile::take_summary();
+    assert_eq!(counts["dist.dsp.sync_clocks.zero"], 1);
+    assert_eq!(counts["dist.dsp.sync_clocks.1-3"], 2);
+    assert_eq!(counts["dist.dsp.sync_clocks.4-31"], 3);
+    assert_eq!(counts["dist.dsp.sync_clocks.32plus"], 4);
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_distinguishes_voice_path_from_scaled_output() {
+    let mut dsp = Dsp::new();
+    dsp.t_non = 0b111;
+    dsp.noise = 32;
+    dsp.voices[0].env = 1024;
+    dsp.voices[0].kon_delay = 5; // Clears the envelope before noise selection.
+    dsp.voices[1].env = 1; // Nonzero noise scales to zero.
+    dsp.voices[2].env = 1024;
+    dsp.voices[3].env = 1024; // Gaussian interpolation over a silent buffer.
+    crate::profile::reset();
+    for voice in 0..4 {
+        dsp.voice_v3c(voice);
+    }
+    let counts = crate::profile::take_summary();
+    assert_eq!(counts["dist.dsp.voice_path.zero_env"], 1);
+    assert_eq!(counts["dist.dsp.voice_path.noise"], 2);
+    assert_eq!(counts["dist.dsp.voice_path.gaussian"], 1);
+    assert_eq!(counts["dist.dsp.voice_output.silent"], 3);
+    assert_eq!(counts["dist.dsp.voice_output.nonzero"], 1);
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_counts_stereo_echo_after_final_tap_before_volume() {
+    let mut dsp = Dsp::new();
+    let mut ram = [0; 0x10000];
+    dsp.regs[R_FIR + 7 * 0x10] = 64; // Only the current pair, with echo volume zero.
+    crate::profile::reset();
+    for (left, right) in [(2, 2), (4, 0), (0, 4), (4, 4)] {
+        // A RAM sample of 2 becomes 1 in history, then loses its low bit.
+        ram[..4].copy_from_slice(&[left, 0, right, 0]);
+        dsp.echo_22(&ram);
+        dsp.echo_23(&ram);
+        dsp.echo_24();
+        dsp.echo_25();
+    }
+    let counts = crate::profile::take_summary();
+    assert_eq!(counts["dist.dsp.echo_input.silent"], 1);
+    assert_eq!(counts["dist.dsp.echo_input.signal"], 3);
 }

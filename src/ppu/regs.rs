@@ -375,6 +375,11 @@ impl Ppu {
             return;
         }
         let address = self.vram_address(high) as usize;
+        #[cfg(feature = "profile")]
+        {
+            let index = address & (VRAM_SIZE - 1);
+            crate::profile::vram_write(index, self.vram[index] != value);
+        }
         self.vram[address & (VRAM_SIZE - 1)] = value;
         #[cfg(feature = "trace")]
         crate::trace::vram(v, address as u16, value);

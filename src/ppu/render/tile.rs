@@ -131,6 +131,8 @@ impl<'a> Tile<'a> {
 
     #[inline(always)]
     fn decode_row(&self, first: usize) -> [u8; 8] {
+        #[cfg(feature = "profile")]
+        crate::profile::decode(first, self.depth.tile_shift());
         let pair = |offset: usize| {
             let lo = self.vram[(first + offset) & 0xffff];
             let hi = self.vram[(first + offset + 1) & 0xffff];
@@ -389,6 +391,8 @@ pub(super) fn draw_indexed(run: &TileRun<'_>, base: usize, indices: &mut [u8], d
         Depth::Bpp8 => source.first_chunk::<64>() == Some(&[0; 64]),
     };
     if blank && run.tile.hires.is_none() {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::RowBlank, run.lines as u64);
         return;
     }
     // A complete tile starts at row zero. Check the destination span
@@ -428,6 +432,8 @@ pub(super) fn draw_indexed_row<const DEPTH_FIRST: bool>(
     let decode = || u64::from_le_bytes(run.tile.row(if run.vflip { 7 - y } else { y }));
     let mut pixels = if DEPTH_FIRST { 0 } else { decode() };
     if !DEPTH_FIRST && pixels == 0 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::RowClear, 1);
         return;
     }
     let z = &mut depth[pos..pos + 8];
@@ -436,10 +442,14 @@ pub(super) fn draw_indexed_row<const DEPTH_FIRST: bool>(
     // A fully covered row needs neither plane expansion nor index traffic.
     if DEPTH_FIRST {
         if priority & HIGH == 0 {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::RowCovered, 1);
             return;
         }
         pixels = decode();
         if pixels == 0 {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::RowClear, 1);
             return;
         }
     }
@@ -449,6 +459,18 @@ pub(super) fn draw_indexed_row<const DEPTH_FIRST: bool>(
     let dst = &mut indices[pos..pos + 8];
     let opaque = ((pixels & !HIGH) + !HIGH) | pixels;
     let mask = ((priority & opaque & HIGH) >> 7) * 255;
+    #[cfg(feature = "profile")]
+    {
+        use crate::profile::{self, RowFull, RowMiss, RowPartial};
+        profile::add(
+            match mask {
+                0 => RowMiss,
+                u64::MAX => RowFull,
+                _ => RowPartial,
+            },
+            1,
+        );
+    }
     let old = u64::from_le_bytes(dst[..].try_into().unwrap());
     z.copy_from_slice(&((tag & mask) | (old_z & !mask)).to_le_bytes());
     dst.copy_from_slice(&(((palette | pixels) & mask) | (old & !mask)).to_le_bytes());
@@ -478,6 +500,53 @@ pub(crate) struct TileRun<'a> {
 mod tests {
     use super::{Depth, Effect, Pass, Style, Tile, TileRun, WIDTH};
     use crate::ppu::render::color::Colors;
+
+    #[test]
+    #[cfg(feature = "profile")]
+    fn indexed_profile_partitions_every_requested_row_by_actual_outcome() {
+        use crate::profile;
+        let mut vram = vec![0; 65536];
+        vram[0] = 0xff; // fully written
+        vram[2] = 0x80; // partial
+        vram[4] = 0xff; // occluded before decode
+        vram[6] = 0x80; // only visible dot loses
+        let mut run = TileRun {
+            tile: Tile::new(&vram, 0, 0, 0, Depth::Bpp4),
+            x0: 0,
+            y0: 0,
+            start: 0,
+            end: 8,
+            start_line: 0,
+            lines: 8,
+            hflip: false,
+            vflip: false,
+            style: Style::new(&[0; 256], 9, 12, Effect::None),
+        };
+        let mut indices = [0; WIDTH * 8];
+        let mut depth = [0; WIDTH * 8];
+        depth[2 * WIDTH..2 * WIDTH + 8].fill(9);
+        depth[3 * WIDTH] = 9;
+        profile::reset();
+        super::draw_indexed(&run, 0, &mut indices, &mut depth);
+        run.tile = Tile::new(&vram, 0, 1, 0, Depth::Bpp4);
+        super::draw_indexed(&run, 0, &mut indices, &mut depth);
+        super::draw_indexed_row::<false>(&run, 0, 0, &mut indices, &mut depth);
+        let counts = profile::take_summary();
+        for (bucket, expected) in [
+            ("full", 1),
+            ("partial", 1),
+            ("covered", 1),
+            ("masked", 1),
+            ("transparent", 5),
+            ("blank_tile", 8),
+        ] {
+            assert_eq!(
+                counts[format!("dist.ppu.indexed_rows.{bucket}").as_str()],
+                expected
+            );
+        }
+        assert_eq!(counts["dist.ppu.row_reuse.cold"], 8);
+    }
 
     #[test]
     fn indexed_rows_respect_tagged_occlusion_and_single_lane_wins() {
