@@ -190,35 +190,35 @@ impl Ppu {
             0x2125 => self.write_window_select(value, old, 4),
             0x2126 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     self.window1_left = value;
                     self.recompute_clip_windows = true;
                 }
             }
             0x2127 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     self.window1_right = value;
                     self.recompute_clip_windows = true;
                 }
             }
             0x2128 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     self.window2_left = value;
                     self.recompute_clip_windows = true;
                 }
             }
             0x2129 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     self.window2_right = value;
                     self.recompute_clip_windows = true;
                 }
             }
             0x212a => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     for i in 0..4 {
                         self.clip_window_overlap_logic[i] = value >> (i * 2) & 3;
                     }
@@ -227,7 +227,7 @@ impl Ppu {
             }
             0x212b => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseWindow);
                     for i in 0..2 {
                         self.clip_window_overlap_logic[4 + i] = value >> (i * 2) & 3;
                     }
@@ -240,20 +240,20 @@ impl Ppu {
             0x212f => self.write_layer_enable(value, old, 3),
             0x2130 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseColor);
                     self.recompute_clip_windows = true;
                 }
                 self.cgwsel = value;
             }
             0x2131 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseColor);
                 }
                 self.cgadsub = value;
             }
             0x2132 => {
                 if value != old {
-                    self.flush();
+                    flush!(self, FlushCauseColor);
                     if value & 0x80 != 0 {
                         self.fixed_colour[2] = value & 0x1f;
                     }
@@ -423,7 +423,7 @@ impl Ppu {
             if u16::from(value & 0x7f) != self.cgdata[index] >> 8
                 || self.cg_saved_byte != self.cgdata[index] as u8
             {
-                self.flush();
+                flush!(self, FlushCauseCgram);
                 self.cgdata[index] = (u16::from(value & 0x7f) << 8) | u16::from(self.cg_saved_byte);
             }
             self.cgadd = self.cgadd.wrapping_add(1);
@@ -438,7 +438,7 @@ impl Ppu {
         if value == old {
             return;
         }
-        self.flush();
+        flush!(self, FlushCauseWindow);
         for (i, bit) in [(first, 1u8), (first + 1, 0x10)] {
             self.clip_window1_enable[i] = value & bit << 1 != 0;
             self.clip_window1_inside[i] = value & bit == 0;

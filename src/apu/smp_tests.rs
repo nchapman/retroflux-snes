@@ -206,17 +206,54 @@ fn relocated_direct_page_reads_ram_instead_of_a_timer() {
 
 #[cfg(feature = "profile")]
 #[test]
-fn timer_polling_counts_all_fetches_and_reads() {
-    let (mut cpu, mut bus) = fixture(0xe4, 0xff);
-    bus.ram[0x202..0x204].copy_from_slice(&[0xf0, 0xfc]);
-    bus.write(0xf1, 0);
-    crate::profile::reset();
-    cpu.run(63, &mut bus);
-    let counts = crate::profile::take();
-    assert_eq!(counts["spc700.opcode.e4"], 9);
-    assert_eq!(counts["spc700.opcode.f0"], 9);
-    assert_eq!(counts["spc700.cycles"], 63);
-    assert_eq!(counts["spc700.bus_read_bytes"], 45);
+fn profile_timer_polling_counts_all_fetches_and_reads() {
+    for (code, period, pattern, opcode) in [
+        (&[0xe4, 0xff, 0xf0, 0xfc][..], 7, "mov_dp", "e4"),
+        (&[0xec, 0xfd, 0, 0xf0, 0xfb], 8, "mov_abs", "ec"),
+    ] {
+        let (mut cpu, mut bus) = fixture(0, 0);
+        bus.ram[0x200..0x200 + code.len()].copy_from_slice(code);
+        bus.write(0xf1, 0);
+        crate::profile::reset();
+        cpu.run(9 * period, &mut bus);
+        let counts = crate::profile::take();
+        assert_eq!(counts[format!("spc700.opcode.{opcode}").as_str()], 9);
+        assert_eq!(counts["spc700.opcode.f0"], 9);
+        assert_eq!(counts["spc700.cycles"], 9 * period as u64);
+        assert_eq!(counts["spc700.bus_read_bytes"], 9 * (period as u64 - 2));
+        assert_eq!(
+            counts[format!("dist.spc700.backedge_pattern.{pattern}").as_str()],
+            9
+        );
+        assert_eq!(counts["dist.spc700.backedge_target.timer"], 9);
+        let folded = if cfg!(feature = "trace") { 0 } else { 8 };
+        assert_eq!(counts["dist.spc700.backedge_activity.folded"], folded);
+        assert_eq!(counts["dist.spc700.backedge_activity.executed"], 9 - folded);
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_spc_backedges_follow_direct_page_and_branch_type() {
+    for (code, cycles, edges, ports) in [
+        (&[0xe4, 0xff, 0xf0, 0xfc][..], 7, 1, 0), // MOV A,dp with page one
+        (&[0xec, 0xf4, 0, 0xd0, 0xfb], 8, 1, 1),  // MOV Y,abs; BNE
+        (&[0x00, 0xfe, 0xfd], 8, 1, 0),           // NOP; DBNZ Y
+        (&[0x00, 0x2f, 0xfd], 6, 0, 0),           // NOP; BRA
+    ] {
+        let (mut cpu, mut bus) = fixture(0, 0);
+        cpu.psw |= super::P;
+        bus.ram[0x200..0x200 + code.len()].copy_from_slice(code);
+        bus.ram[0x1ff] = 0;
+        crate::profile::reset();
+        cpu.run(cycles, &mut bus);
+        let counts = crate::profile::take_summary();
+        assert_eq!(counts["dist.spc700.backedge_target.timer"], 0);
+        assert_eq!(counts["dist.spc700.backedge_target.port"], ports);
+        assert_eq!(counts["dist.spc700.backedge_target.other"], edges - ports);
+        assert_eq!(counts["dist.spc700.backedge_activity.executed"], edges);
+        assert_eq!(counts["dist.spc700.backedge_pattern.mov_abs"], ports);
+    }
 }
 
 #[cfg(feature = "profile")]

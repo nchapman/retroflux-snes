@@ -9,6 +9,8 @@
 //!   resumption. SPC bus bytes include fetches, stack and MMIO. SPC cycles
 //!   and bus calls include the boot service, but its direct RAM bookkeeping
 //!   and DSP accesses are not SPC bus calls.
+//! - `dist.*` counts are per-bucket event counts. See docs/quality.md for
+//!   populations, recognition limits and folded back edges.
 //! - Scheduler clocks are master clocks including stalls. Events count actual
 //!   dispatches; PPU lines count scanline ends, including vertical blank.
 //!   Mode lines count main-screen composition only. Subscreen, forced blank
@@ -25,8 +27,9 @@ use std::collections::BTreeMap;
 
 macro_rules! counters {
     ($($id:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
         pub(crate) enum Counter { $($id),+ }
-        const NAMES: &[&str] = &[$($name),+];
+        const NAMES: &[(Counter, &str)] = &[$((Counter::$id, $name)),+];
     };
 }
 
@@ -58,6 +61,44 @@ counters! {
     Voices => "dsp.voice_steps",
     Interpolations => "dsp.interpolations",
     BrrDecodes => "dsp.brr_decodes",
+
+    TileHeight1 => "dist.ppu.tile_height.1",
+    TileHeight2 => "dist.ppu.tile_height.2",
+    TileHeight3to7 => "dist.ppu.tile_height.3-7",
+    TileHeight8 => "dist.ppu.tile_height.8",
+    TilePathDirect => "dist.ppu.tile_path.direct",
+    TilePathIndexed => "dist.ppu.tile_path.indexed",
+    TilePathClipped => "dist.ppu.tile_path.clipped",
+    TilePathOther => "dist.ppu.tile_path.other",
+    FlushCauseCgram => "dist.ppu.flush_cause.cgram",
+    FlushCauseWindow => "dist.ppu.flush_cause.window",
+    FlushCauseColor => "dist.ppu.flush_cause.color",
+    FlushCauseFrame => "dist.ppu.flush_cause.frame",
+    FlushCauseVramDma => "dist.ppu.flush_cause.vram_dma",
+    FlushCauseOther => "dist.ppu.flush_cause.other",
+    FlushSize1 => "dist.ppu.flush_size.1",
+    FlushSize2 => "dist.ppu.flush_size.2",
+    FlushSize3to7 => "dist.ppu.flush_size.3-7",
+    FlushSize8plus => "dist.ppu.flush_size.8plus",
+    CpuLoad => "dist.cpu.backedge_pattern.load",
+    CpuCompare => "dist.cpu.backedge_pattern.compare",
+    CpuThreshold => "dist.cpu.backedge_pattern.threshold",
+    CpuOtherPattern => "dist.cpu.backedge_pattern.other",
+    CpuWram => "dist.cpu.backedge_target.wram",
+    CpuApu => "dist.cpu.backedge_target.apu",
+    CpuStatus => "dist.cpu.backedge_target.hvbjoy",
+    CpuOtherTarget => "dist.cpu.backedge_target.other",
+    CpuExecuted => "dist.cpu.backedge_activity.executed",
+    CpuFolded => "dist.cpu.backedge_activity.folded",
+    SpcMovDp => "dist.spc700.backedge_pattern.mov_dp",
+    SpcMovAbs => "dist.spc700.backedge_pattern.mov_abs",
+    SpcCompare => "dist.spc700.backedge_pattern.compare",
+    SpcOtherPattern => "dist.spc700.backedge_pattern.other",
+    SpcTimer => "dist.spc700.backedge_target.timer",
+    SpcPort => "dist.spc700.backedge_target.port",
+    SpcOtherTarget => "dist.spc700.backedge_target.other",
+    SpcExecuted => "dist.spc700.backedge_activity.executed",
+    SpcFolded => "dist.spc700.backedge_activity.folded",
 }
 
 pub(crate) use Counter::*;
@@ -143,6 +184,29 @@ pub(crate) fn add(counter: Counter, n: u64) {
     COUNTS.with(|counts| counts.named[counter as usize].update(|v| v + n));
 }
 
+pub(crate) fn tile(lines: usize, path: Counter) {
+    let height = match lines {
+        1 => TileHeight1,
+        2 => TileHeight2,
+        3..=7 => TileHeight3to7,
+        8 => TileHeight8,
+        _ => unreachable!("tile runs span one to eight rows"),
+    };
+    add(height, 1);
+    add(path, 1);
+}
+
+pub(crate) fn flush(lines: usize, cause: Counter) {
+    let size = match lines {
+        1 => FlushSize1,
+        2 => FlushSize2,
+        3..=7 => FlushSize3to7,
+        _ => FlushSize8plus,
+    };
+    add(size, 1);
+    add(cause, 1);
+}
+
 pub(crate) fn mode_lines(mode: u8, n: u64) {
     COUNTS.with(|counts| counts.modes[usize::from(mode)].update(|v| v + n));
 }
@@ -151,8 +215,8 @@ pub(crate) fn cpu_opcode(opcode: u8, n: u64) {
     COUNTS.with(|counts| counts.cpu[usize::from(opcode)].update(|v| v + n));
 }
 
-pub(crate) fn spc_opcode(opcode: u8) {
-    COUNTS.with(|counts| counts.spc[usize::from(opcode)].update(|v| v + 1));
+pub(crate) fn spc_opcode(opcode: u8, n: u64) {
+    COUNTS.with(|counts| counts.spc[usize::from(opcode)].update(|v| v + n));
 }
 
 /// Discard all work on this thread, e.g. after preroll.
@@ -175,7 +239,7 @@ pub fn take() -> BTreeMap<&'static str, u64> {
     collect(true)
 }
 
-/// Clear all counts but only return device counters and instruction totals.
+/// Return device counters, distributions and instruction totals; clear all counts.
 /// Suite profiles do not need 512 per-opcode series on every frame.
 pub fn take_summary() -> BTreeMap<&'static str, u64> {
     collect(false)
@@ -184,10 +248,11 @@ pub fn take_summary() -> BTreeMap<&'static str, u64> {
 fn collect(opcodes: bool) -> BTreeMap<&'static str, u64> {
     COUNTS.with(|counts| {
         let mut result = BTreeMap::new();
-        for (names, cells) in [(NAMES, &counts.named[..]), (&MODES[..], &counts.modes[..])] {
-            for (&name, cell) in names.iter().zip(cells) {
-                result.insert(name, cell.take());
-            }
+        for &(id, name) in NAMES {
+            result.insert(name, counts.named[id as usize].take());
+        }
+        for (name, cell) in MODES.into_iter().zip(&counts.modes) {
+            result.insert(name, cell.take());
         }
         for (total, names, cells) in [
             ("cpu.instructions", &CPU_NAMES, &counts.cpu),
@@ -224,7 +289,7 @@ mod tests {
         assert_eq!(take()["cpu.opcode.ff"], 7);
         for opcode in 0..=255 {
             cpu_opcode(opcode, u64::from(opcode));
-            spc_opcode(opcode);
+            spc_opcode(opcode, 1);
         }
         let counts = take();
         for opcode in 0..=255u8 {
@@ -238,7 +303,7 @@ mod tests {
         assert_eq!(counts["cpu.instructions"], 255 * 128);
         assert!(take().values().all(|&v| v == 0));
         cpu_opcode(1, 23);
-        spc_opcode(0);
+        spc_opcode(0, 1);
         mode_lines(7, 2);
         add(Events, 3);
         reset();

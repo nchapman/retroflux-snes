@@ -112,15 +112,13 @@ impl Cpu {
             return;
         }
         #[cfg(feature = "profile")]
-        {
-            let loops = (available / period) as u64;
-            crate::profile::cpu_opcode(code[0], loops);
-            if threshold.is_some() {
-                crate::profile::cpu_opcode(0xc9, loops);
-            }
-            crate::profile::cpu_opcode(branch, loops);
-            crate::profile::add(crate::profile::DataRead, loops * bytes as u64);
-        }
+        profile_wait(
+            code[0],
+            threshold.is_some(),
+            branch,
+            bytes,
+            available / period,
+        );
         // LDA and CMP each produce the same flags and register state on
         // every iteration. Fast relative fetches leave the latch alone.
         if compare {
@@ -139,4 +137,25 @@ impl Cpu {
         };
         sys.tick_unchecked(available / period * period);
     }
+}
+
+#[cfg(feature = "profile")]
+fn profile_wait(opcode: u8, threshold: bool, branch: u8, bytes: i32, iterations: i32) {
+    use crate::profile::{self, CpuCompare, CpuFolded, CpuLoad, CpuThreshold, CpuWram, DataRead};
+
+    let loops = iterations as u64;
+    let pattern = if threshold {
+        profile::cpu_opcode(0xc9, loops);
+        CpuThreshold
+    } else if matches!(opcode, 0xcd | 0xc5) {
+        CpuCompare
+    } else {
+        CpuLoad
+    };
+    profile::add(pattern, loops);
+    profile::add(CpuWram, loops);
+    profile::add(CpuFolded, loops);
+    profile::cpu_opcode(opcode, loops);
+    profile::cpu_opcode(branch, loops);
+    profile::add(DataRead, loops * bytes as u64);
 }

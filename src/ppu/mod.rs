@@ -6,6 +6,17 @@
 //! later from the register state at that point. Register writes that change
 //! how pixels look first flush the lines captured so far.
 
+// Keep the cause out of uninstrumented builds, including the call sites.
+macro_rules! flush {
+    ($ppu:expr, $cause:ident) => {
+        $ppu.flush_for(
+            #[cfg(feature = "profile")]
+            crate::profile::$cause,
+        )
+    };
+}
+pub(crate) use flush;
+
 mod draw;
 mod regs;
 mod render;
@@ -393,8 +404,15 @@ impl Ppu {
 
     /// Draw the lines captured since the last flush.
     pub(crate) fn flush(&mut self) {
+        flush!(self, FlushCauseOther);
+    }
+
+    pub(crate) fn flush_for(&mut self, #[cfg(feature = "profile")] cause: crate::profile::Counter) {
         if self.previous_line != self.current_line {
-            self.render_pending();
+            self.render_pending_for(
+                #[cfg(feature = "profile")]
+                cause,
+            );
         }
     }
 
@@ -477,7 +495,7 @@ impl Ppu {
 
     /// Preserve the completed raster before a long DMA can overwrite it.
     pub(crate) fn end_frame(&mut self, height: u32) {
-        self.flush();
+        flush!(self, FlushCauseFrame);
         if self.completed == self.pictures.len() {
             self.pictures.push(Picture::default());
         }

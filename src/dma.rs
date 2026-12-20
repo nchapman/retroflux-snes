@@ -288,7 +288,7 @@ impl System {
             return;
         }
         if !reverse && (b_address == 0x18 || b_address == 0x19) {
-            self.ppu.flush();
+            crate::ppu::flush!(self.ppu, FlushCauseVramDma);
         }
         let (fixed, decrement, mode) = {
             let c = &self.dma.channels[channel];

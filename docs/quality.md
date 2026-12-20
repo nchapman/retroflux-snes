@@ -184,6 +184,94 @@ six pairs are always inconclusive. Otherwise look for a 95% median interval
 entirely outside ±2% and confirm across games. Do not substitute a digest
 match or a short interval for `mise run verify:full`.
 
+### Challenge a ranking
+
+Run these offline on the raw capture, not the rendered report:
+
+```sh
+sh tools/lab.sh profile opportunities --input target/profiles/map/capture.json
+sh tools/lab.sh profile explain --input target/profiles/map/capture.json \
+  --case ntsc/clay-fighter --first 2350 --frames 240 --counter dist.ppu.tile_height.1
+```
+
+Compare a second case with different work. For independent sampled windows
+from one build, repeat `--input` on `profile opportunities` or `profile report`.
+Check that the builds actually match, especially for dirty checkouts.
+
+For example, with the probes on top of `bdcb75c`, in the 240 steps starting
+at 2350 in Clay Fighter, 98% of tile runs were one row high and 94% of
+nonempty flushes came from CGRAM. One-row counts varied little (about 20,300
+per step); a ranking by timing correlation alone missed how common they were.
+In Super Turrican 2 starting at 1200, CGRAM still triggered 98% of flushes
+but only 55% of tile runs were one row high. Check **both** distributions:
+these are separate counts, not a per-write attribution. In the same windows
+81% of Clay Fighter CPU back edges were already folded versus none in Super
+Turrican 2. Don't treat guest counts as host dispatch cost.
+
+Inspect the correlation of adjacent changes as well as raw levels. A strong
+association confined to levels can just mark a phase. Neither proves cause.
+Check callers and alternate explanations before testing a general change
+with paired release timings and parity checks.
+
+### SNES work distributions
+
+`--features profile` adds 37 fixed series to both summary and single-case
+counts. Each `dist.<group>.<bucket>` is a count for one host step, including
+zero. Split at the **last** dot. Sum a bucket across the selected frames,
+then divide by the sum of its group for its share. Buckets within a group
+are exclusive and exhaustive; different groups are separate views, not a
+cross-tabulation. Counters are collected once, not once per timing trial.
+
+| Group (after `dist.`) | Buckets | One observation |
+| --- | --- | --- |
+| `ppu.tile_height` | `1`, `2`, `3-7`, `8` | Rows in one visible-width tile run |
+| `ppu.tile_path` | `direct`, `indexed`, `clipped`, `other` | Dispatch for that same run |
+| `ppu.flush_size` | `1`, `2`, `3-7`, `8plus` | Visible lines in one nonempty flush |
+| `ppu.flush_cause` | `cgram`, `window`, `color`, `frame`, `vram_dma`, `other` | Trigger for that same flush |
+| `cpu.backedge_pattern` | `load`, `compare`, `threshold`, `other` | Taken backward 65C816 conditional branch |
+| `cpu.backedge_target` | `wram`, `apu`, `hvbjoy`, `other` | Inferred data source of that loop |
+| `cpu.backedge_activity` | `executed`, `folded` | Interpreted branch or iteration represented by batching |
+| `spc700.backedge_pattern` | `mov_dp`, `mov_abs`, `compare`, `other` | Taken backward SPC700 conditional branch |
+| `spc700.backedge_target` | `timer`, `port`, `other` | Inferred data source of that loop |
+| `spc700.backedge_activity` | `executed`, `folded` | Interpreted branch or iteration represented by batching |
+
+Tile runs include ordinary and offset backgrounds and objects on either
+screen, before transparency/depth rejection. Mosaic cells and Mode 7 samples
+are not tile runs. `direct` is the short plain-background indexed fast path
+(one or two rows, counted once); `indexed` is the general full-width indexed
+path, including blank-tile skips. Add both for all full indexed runs.
+`clipped` means fewer than eight columns, `other` full non-indexed runs.
+Flushes count after visible-height clipping, even if blank or reused.
+Triggers are changed palette entries, window selection/bounds/logic,
+colour math or fixed colour registers, end of frame, pre-VRAM DMA and all
+other triggers (including layer enables and object updates), respectively.
+Empty flush requests never count.
+
+Back edges land strictly before the branch opcode by signed relative
+displacement. Exclude unconditional jumps, self-branches and fallthrough.
+Pattern and target are **polling candidates**, not verified waits. They
+inspect the loop body at branch completion without bus reads. A target is
+the first data byte's mapping, not the branch destination. Unknown bodies
+contribute to both `other` buckets; known patterns can also read other
+memory. No loop bytes, addresses or per-program identifiers are exported.
+
+- CPU: one direct-page or absolute load or compare (A/X/Y), long LDA or CMP, or
+  LDA followed by immediate CMP of the current accumulator width
+  (`threshold`). Recognize bodies within one mapped fetch block. Respect
+  direct page, data bank and mirrors, including APU communication ports
+  and display/joypad status (`hvbjoy`).
+- SPC700: one direct-page or absolute MOV into A/X/Y, or CMP of A/X/Y
+  against such an operand, followed by a flag branch. Respect direct-page
+  relocation; `timer` means timer output and `port` means CPU input port.
+  Code overlapping I/O or reset vectors is unclassified. Taken conditional
+  bit, compare-and-branch and decrement branches count under `other`.
+- Each folded WRAM or timer polling iteration contributes one branch to
+  **all three** groups for its processor, including `folded` rather than
+  `executed`. The initial interpreted branch still counts as `executed`.
+  WAI repeats and folded index updates are instructions, not back edges.
+  Tracing disables batching. SPC700 branch completion can fall in a different
+  host step from opcode fetch.
+
 ### Worked example: colour math and CPU waits
 
 The following 240-frame windows on the `5c738c3` baseline illustrate how to

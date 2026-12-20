@@ -6,11 +6,24 @@ use super::render::{Frame, WindowRegs};
 
 impl Ppu {
     /// Draw every line captured since the previous flush.
+    #[cfg(test)]
     pub(crate) fn render_pending(&mut self) {
+        self.render_pending_for(
+            #[cfg(feature = "profile")]
+            crate::profile::FlushCauseOther,
+        );
+    }
+
+    pub(super) fn render_pending_for(
+        &mut self,
+        #[cfg(feature = "profile")] cause: crate::profile::Counter,
+    ) {
         let start_y = usize::from(self.previous_line);
         let height = if self.setini & 0x04 != 0 { 239 } else { 224 };
         let end_y = (usize::from(self.current_line).saturating_sub(1)).min(height - 1);
         if start_y <= end_y {
+            #[cfg(feature = "profile")]
+            crate::profile::flush(end_y + 1 - start_y, cause);
             #[cfg(feature = "trace")]
             crate::trace::update_screen(start_y, end_y);
             let obj_changed = self.obj_changed;

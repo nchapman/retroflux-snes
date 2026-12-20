@@ -806,7 +806,7 @@ impl Spc700 {
             self.tick(bus, 1);
             self.opcode = bus.read(pc);
             #[cfg(feature = "profile")]
-            crate::profile::spc_opcode(self.opcode);
+            crate::profile::spc_opcode(self.opcode, 1);
             #[cfg(feature = "trace")]
             crate::trace::spc_instruction(
                 pc,
@@ -876,11 +876,14 @@ impl Spc700 {
         self.set_nz(0);
         #[cfg(feature = "profile")]
         {
-            for _ in 0..iterations {
-                crate::profile::spc_opcode(opcode);
-                crate::profile::spc_opcode(0xf0);
-            }
-            crate::profile::add(crate::profile::SpcRead, (iterations * (period - 2)) as u64);
+            use crate::profile::{self, SpcFolded, SpcMovAbs, SpcMovDp, SpcRead, SpcTimer};
+            let loops = iterations as u64;
+            profile::add(if opcode == 0xe4 { SpcMovDp } else { SpcMovAbs }, loops);
+            profile::add(SpcTimer, loops);
+            profile::add(SpcFolded, loops);
+            profile::spc_opcode(opcode, loops);
+            profile::spc_opcode(0xf0, loops);
+            profile::add(SpcRead, (iterations * (period - 2)) as u64);
         }
         self.tick(bus, (iterations * period) as u8);
     }
@@ -1336,7 +1339,52 @@ impl Spc700 {
             self.tick(bus, 2);
             let offset = self.rd as u8 as i8 as i32 as u16;
             self.pc = self.pc.wrapping_add(offset);
+            #[cfg(feature = "profile")]
+            if !matches!(cond, Always) {
+                self.profile_backedge(bus, offset);
+            }
         }
+    }
+
+    #[cfg(feature = "profile")]
+    fn profile_backedge(&self, bus: &SpcBus, offset: u16) {
+        use crate::profile::*;
+
+        let flags = self.opcode & 0x1f == 0x10;
+        let length = if flags || self.opcode == 0xfe { 2 } else { 3 };
+        let distance = -i32::from(offset as i16);
+        if distance <= length {
+            return;
+        }
+        add(SpcExecuted, 1);
+        // Only inspect ordinary RAM, never timer/port registers or vectors.
+        let start = usize::from(self.pc);
+        let end = start + distance as usize;
+        let body = if flags && (end <= 0xf0 || start >= 0x100) && end <= 0xfffe {
+            &bus.ram[start..end - 2]
+        } else {
+            &[][..]
+        };
+        let (pattern, address) = match *body {
+            [0xe4 | 0xf8 | 0xeb, d] => (SpcMovDp, self.direct(d)),
+            [0xe5 | 0xe9 | 0xec, lo, hi] => (SpcMovAbs, u16::from_le_bytes([lo, hi])),
+            [0x64 | 0x3e | 0x7e, d] => (SpcCompare, self.direct(d)),
+            [0x65 | 0x1e | 0x5e, lo, hi] => (SpcCompare, u16::from_le_bytes([lo, hi])),
+            _ => {
+                add(SpcOtherPattern, 1);
+                add(SpcOtherTarget, 1);
+                return;
+            }
+        };
+        add(pattern, 1);
+        add(
+            match address {
+                0xfd..=0xff => SpcTimer,
+                0xf4..=0xf7 => SpcPort,
+                _ => SpcOtherTarget,
+            },
+            1,
+        );
     }
 
     fn jump(&mut self, op: Jump) {

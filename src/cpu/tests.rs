@@ -895,13 +895,75 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
             }
             crate::profile::take()
         };
-        let counts = run(false);
+        let mut counts = run(false);
         assert_eq!(counts["cpu.instructions"], instructions);
         assert_eq!(counts["scheduler.master_clocks"], budget);
         assert_eq!(
             counts["cpu.data_read_bytes"],
             counts["cpu.opcode.cd"] + counts["cpu.opcode.a5"]
         );
-        assert_eq!(counts, run(true));
+        let mut single = run(true);
+        // Only the activity split can change with the interpreter budget.
+        let edges = counts["cpu.opcode.d0"] + counts["cpu.opcode.90"];
+        for (map, batched) in [
+            (&mut counts, !cfg!(feature = "trace")),
+            (&mut single, false),
+        ] {
+            let folded = map.remove("dist.cpu.backedge_activity.folded").unwrap();
+            let executed = map.remove("dist.cpu.backedge_activity.executed").unwrap();
+            assert_eq!(executed + folded, edges);
+            assert_eq!(folded, if batched { edges.saturating_sub(1) } else { 0 });
+            assert_eq!(map["dist.cpu.backedge_target.wram"], edges);
+            assert_eq!(
+                map["dist.cpu.backedge_pattern.compare"],
+                map["cpu.opcode.cd"]
+            );
+            assert_eq!(
+                map["dist.cpu.backedge_pattern.threshold"],
+                map["cpu.opcode.90"]
+            );
+        }
+        assert_eq!(counts, single);
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn backedge_sources_respect_long_banks_and_index_compares() {
+    for (code, target) in [
+        (&[0xaf, 0x12, 0x42, 0x80, 0x50, 0xfa][..], "hvbjoy"),
+        (&[0xcf, 0x12, 0x42, 0x7e, 0x50, 0xfa], "wram"),
+        (&[0xec, 0x40, 0x21, 0x50, 0xfb], "apu"),
+    ] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, code);
+        crate::profile::reset();
+        cpu.run(&mut sys, 1);
+        cpu.run(&mut sys, 1);
+        let counts = crate::profile::take_summary();
+        let key = format!("dist.cpu.backedge_target.{target}");
+        assert_eq!(counts[key.as_str()], 1);
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_cpu_backedges_exclude_unconditional_and_fallthrough() {
+    for (code, edges, apu) in [
+        (&[0xad, 0x7f, 0x21, 0x50, 0xfb][..], 1, 1), // LDA port mirror; BVC
+        (&[0xea, 0x50, 0xfd], 1, 0),                 // NOP; BVC
+        (&[0xea, 0x70, 0xfd], 0, 0),                 // BVS not taken
+        (&[0xea, 0x80, 0xfd], 0, 0),                 // BRA
+        (&[0xea, 0x50, 1], 0, 0),                    // forward BVC
+    ] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, code);
+        crate::profile::reset();
+        cpu.run(&mut sys, 1);
+        cpu.run(&mut sys, 1);
+        let counts = crate::profile::take_summary();
+        assert_eq!(counts["dist.cpu.backedge_activity.executed"], edges);
+        assert_eq!(counts["dist.cpu.backedge_pattern.load"], apu);
+        assert_eq!(counts["dist.cpu.backedge_target.apu"], apu);
+        assert_eq!(counts["dist.cpu.backedge_pattern.other"], edges - apu);
+        assert_eq!(counts["dist.cpu.backedge_target.other"], edges - apu);
     }
 }

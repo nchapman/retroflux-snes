@@ -291,7 +291,7 @@ impl Cpu {
             if sys.clock.frame_end || self.halted || sys.clock.absolute - start >= budget {
                 break;
             }
-            #[cfg(not(feature = "trace"))]
+            #[cfg(any(not(feature = "trace"), feature = "profile"))]
             let pc = self.pc;
             let opcode = self.fetch_opcode(sys);
             #[cfg(feature = "profile")]
@@ -323,6 +323,10 @@ impl Cpu {
                 opcode,
             );
             table::execute(self, sys, opcode);
+            #[cfg(feature = "profile")]
+            if opcode & 0x1f == 0x10 && (1..=126).contains(&pc.wrapping_sub(self.pc)) {
+                self.profile_backedge(sys, pc);
+            }
             #[cfg(not(feature = "trace"))]
             if opcode == 0xcb
                 || (!self.waiting_for_interrupt
@@ -332,6 +336,60 @@ impl Cpu {
                 self.skip_wait(sys, budget.saturating_sub(sys.clock.absolute - start));
             }
         }
+    }
+
+    // Classify the next loop body through the refreshed fetch window. Never
+    // probe the bus: even a read can acknowledge an interrupt or advance audio.
+    #[cfg(feature = "profile")]
+    fn profile_backedge(&self, sys: &System, branch: u16) {
+        use crate::profile::*;
+        use crate::system::Target;
+
+        add(CpuExecuted, 1);
+        let len = usize::from(branch.wrapping_sub(self.pc));
+        let mut bytes = [0; 6];
+        let body = if let Some(window) = sys.cpu_pc_window
+            && self.pc >> 12 == branch >> 12
+            && len <= bytes.len()
+        {
+            for (i, byte) in bytes[..len].iter_mut().enumerate() {
+                *byte = sys.window_read(window, self.pc + i as u16);
+            }
+            &bytes[..len]
+        } else {
+            &[][..]
+        };
+        let immediate = if self.m() { 1 } else { 2 };
+        let direct = |d: u8| u32::from(self.dp.wrapping_add(u16::from(d)));
+        let absolute = |lo, hi| u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi]));
+        let long = |lo, hi, bank| u32::from_le_bytes([lo, hi, bank, 0]);
+        let (pattern, address) = match *body {
+            [0xa4..=0xa6, d] => (CpuLoad, direct(d)),
+            [0xac..=0xae, lo, hi] => (CpuLoad, absolute(lo, hi)),
+            [0xaf, lo, hi, bank] => (CpuLoad, long(lo, hi, bank)),
+            [0xc5 | 0xe4 | 0xc4, d] => (CpuCompare, direct(d)),
+            [0xcd | 0xec | 0xcc, lo, hi] => (CpuCompare, absolute(lo, hi)),
+            [0xcf, lo, hi, bank] => (CpuCompare, long(lo, hi, bank)),
+            [0xa5, d, 0xc9, ref imm @ ..] if imm.len() == immediate => (CpuThreshold, direct(d)),
+            [0xad, lo, hi, 0xc9, ref imm @ ..] if imm.len() == immediate => {
+                (CpuThreshold, absolute(lo, hi))
+            }
+            _ => {
+                add(CpuOtherPattern, 1);
+                add(CpuOtherTarget, 1);
+                return;
+            }
+        };
+        add(pattern, 1);
+        add(
+            match sys.target(address) {
+                Target::Wram(_) => CpuWram,
+                Target::Ppu(0x2140..=0x217f) => CpuApu,
+                Target::Io(0x4212) => CpuStatus,
+                _ => CpuOtherTarget,
+            },
+            1,
+        );
     }
 
     /// Clocks available for an uninterrupted batch, strictly before the

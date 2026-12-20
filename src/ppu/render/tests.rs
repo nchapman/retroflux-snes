@@ -488,3 +488,74 @@ fn profile_separates_screen_passes_blank_and_reused_lines() {
     assert_eq!(counts["ppu.subscreen_lines"], 1);
     assert_eq!(counts["ppu.blank_lines"], 1);
 }
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_tiles_count_direct_and_clipped_runs_once_not_per_row() {
+    for (lines, bucket, path) in [
+        (1, "1", "direct"),
+        (2, "2", "direct"),
+        (5, "3-7", "indexed"),
+        (8, "8", "indexed"),
+    ] {
+        let mut ppu = columns(1, 0);
+        ppu.bg[0].v_offset = 7;
+        ppu.bg[0].h_offset = 3;
+        crate::profile::reset();
+        ppu.start_frame();
+        for line in 0..lines {
+            ppu.render_line(line);
+        }
+        ppu.end_frame(lines.into());
+        let counts = crate::profile::take_summary();
+        assert_eq!(
+            counts[format!("dist.ppu.tile_height.{bucket}").as_str()],
+            33
+        );
+        assert_eq!(counts[format!("dist.ppu.tile_path.{path}").as_str()], 31);
+        assert_eq!(counts["dist.ppu.tile_path.clipped"], 2);
+        for group in ["dist.ppu.tile_height.", "dist.ppu.tile_path."] {
+            assert_eq!(
+                counts
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(group))
+                    .map(|(_, n)| n)
+                    .sum::<u64>(),
+                33
+            );
+        }
+    }
+}
+
+#[cfg(feature = "profile")]
+#[test]
+fn profile_flush_counts_only_visible_work_at_the_trigger() {
+    let mut ppu = scene(1);
+    crate::profile::reset();
+    ppu.start_frame();
+    ppu.render_line(0);
+    ppu.write_reg(12, 0x2122, 0, 1, 224);
+    ppu.render_line(1);
+    ppu.write_reg(0, 0x2122, 0, 2, 224);
+    ppu.write_reg(1, 0x2126, 0, 2, 224); // no pending lines
+    ppu.render_line(2);
+    ppu.write_reg(2, 0x2126, 1, 3, 224);
+    for line in 3..224 {
+        ppu.render_line(line);
+    }
+    ppu.end_frame(224);
+    ppu.render_line(224);
+    ppu.flush(); // outside visible height
+    let counts = crate::profile::take_summary();
+    for key in [
+        "flush_cause.cgram",
+        "flush_cause.window",
+        "flush_cause.frame",
+        "flush_size.1",
+        "flush_size.2",
+        "flush_size.8plus",
+    ] {
+        assert_eq!(counts[format!("dist.ppu.{key}").as_str()], 1, "{key}");
+    }
+    assert_eq!(counts["dist.ppu.flush_cause.other"], 0);
+}

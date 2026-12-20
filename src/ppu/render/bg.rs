@@ -536,6 +536,8 @@ fn draw_plain_run(pass: &mut Pass<'_>, run: &Run<'_>) {
         if run.count <= 2
             && let Some(indices) = &mut pass.indices
         {
+            #[cfg(feature = "profile")]
+            crate::profile::tile(tile.lines, crate::profile::TilePathDirect);
             let pos = tile.y0 + x as usize;
             super::tile::draw_indexed_row(&tile, tile.start_line, pos, indices, pass.db);
             if run.count == 2 {

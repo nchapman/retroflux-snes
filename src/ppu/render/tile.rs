@@ -312,8 +312,22 @@ impl Pass<'_> {
         if hi - lo == 8
             && let Some(indices) = &mut self.indices
         {
+            #[cfg(feature = "profile")]
+            crate::profile::tile(run.lines, crate::profile::TilePathIndexed);
             draw_indexed(&run, base, indices, self.db);
             return;
+        }
+        #[cfg(feature = "profile")]
+        {
+            use crate::profile::{self, TilePathClipped, TilePathOther};
+            profile::tile(
+                run.lines,
+                if hi - lo < 8 {
+                    TilePathClipped
+                } else {
+                    TilePathOther
+                },
+            );
         }
         for l in 0..run.lines {
             let row = if run.vflip {
