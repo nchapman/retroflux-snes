@@ -557,8 +557,138 @@ fn check_batch(address: u32, code: &[u8], setup: impl Fn(&mut Cpu, &mut System),
         assert_eq!(sys.cpu_mem_speed, bus.cpu_mem_speed);
         assert_eq!(sys.slow_fetch, bus.slow_fetch);
         assert_eq!(sys.rom_operands, bus.rom_operands);
+        assert_eq!(sys.apu.bus.now, bus.apu.bus.now);
         assert_eq!(sys.cpu_irq_changing, bus.cpu_irq_changing);
         assert!(sys.wram == bus.wram);
+    }
+}
+
+#[test]
+fn display_polls_match_single_steps_across_blanking_and_page_boundaries() {
+    for (branch, line) in [(0x10, 224), (0x30, 225)] {
+        for code in [
+            &[0xad, 0x12, 0x42, branch, 0xfb, 0xdb, 0][..],
+            &[0xaf, 0x12, 0x42, 0x9a, branch, 0xfa, 0xdb, 0],
+        ] {
+            for pc in [0x80fc, 0x80_82b0, 0x8ffb] {
+                check_batch(
+                    pc,
+                    code,
+                    |_, sys| sys.clock.v = line,
+                    &[190, 210, 400, 379, 221, 900],
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "profile",
+    not(any(feature = "registers", feature = "trace"))
+))]
+#[test]
+fn io_poll_batches_preserve_reads_and_charge_only_taken_back_edges() {
+    for (code, target, width) in [
+        (&[0xad, 0x12, 0x42, 0x10, 0xfb][..], "hvbjoy", 1),
+        (&[0xaf, 0x12, 0x42, 0x80, 0x10, 0xfa], "hvbjoy", 1),
+        (&[0xcc, 0x7d, 0x21, 0xd0, 0xfb], "apu", 1),
+        (&[0xcd, 0x40, 0x21, 0xd0, 0xfb, 0xdb], "apu", 2),
+    ] {
+        let capture = |single| {
+            let (mut cpu, mut sys) = wait_machine(0x8000, code);
+            cpu.y = 0xaa;
+            if width == 2 {
+                cpu.e = false;
+                cpu.p &= !MEMORY;
+                cpu.a = 0xbbaa;
+                sys.apu.smp.run(2390, &mut sys.apu.bus);
+            }
+            let end = sys.clock.absolute + 600;
+            crate::profile::reset();
+            while sys.clock.absolute < end && !cpu.halted {
+                cpu.run(&mut sys, if single { 1 } else { 600 });
+            }
+            crate::profile::take()
+        };
+        let mut batch = capture(false);
+        let mut single = capture(true);
+        let edges = batch[format!("dist.cpu.backedge_target.{target}").as_str()];
+        assert!(edges > 1);
+        let compares = batch["cpu.opcode.cd"] + batch["cpu.opcode.cc"];
+        let loads = batch["cpu.opcode.ad"] + batch["cpu.opcode.af"];
+        assert_eq!(batch["cpu.data_read_bytes"], width * (compares + loads));
+        if width == 2 {
+            assert_eq!(compares, edges + 1);
+        }
+        assert!(batch["dist.cpu.backedge_activity.folded"] > 0);
+        for counts in [&mut batch, &mut single] {
+            let folded = counts.remove("dist.cpu.backedge_activity.folded").unwrap();
+            let executed = counts
+                .remove("dist.cpu.backedge_activity.executed")
+                .unwrap();
+            assert_eq!(folded + executed, edges);
+        }
+        assert_eq!(batch, single);
+    }
+}
+
+#[cfg(not(any(feature = "registers", feature = "trace")))]
+#[test]
+fn display_batch_needs_a_masked_irq_and_preserves_open_bus_bits() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xaf, 0x12, 0x42, 0x9a, 0x10, 0xfa]);
+    cpu.run(&mut sys, 1);
+    cpu.run(&mut sys, 1);
+    sys.clock.irq_line = true;
+    let start = sys.clock.absolute;
+    cpu.p &= !IRQ_DISABLE;
+    cpu.skip_wait(&mut sys, 120);
+    assert_eq!(sys.clock.absolute, start);
+    cpu.p |= IRQ_DISABLE;
+    cpu.skip_wait(&mut sys, 120);
+    assert_eq!(sys.clock.absolute, start + 120);
+    assert_eq!(sys.open_bus & 0x3e, 0x1a);
+    assert_eq!(cpu.a as u8, sys.open_bus);
+}
+
+#[cfg(not(any(feature = "registers", feature = "trace")))]
+#[test]
+fn port_batch_rejects_word_crossings_and_rom_banks() {
+    for (bank, lo) in [(0, 0x7f), (0x40, 0x40)] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, &[0xcd, lo, 0x21, 0xd0, 0xfb]);
+        cpu.db = bank;
+        cpu.e = false;
+        cpu.p &= !MEMORY;
+        cpu.run(&mut sys, 1);
+        cpu.run(&mut sys, 1);
+        assert_eq!(cpu.pc, 0x8000);
+        let before = sys.clock.clone();
+        cpu.skip_wait(&mut sys, 120);
+        assert_eq!(sys.clock, before);
+    }
+}
+
+#[test]
+fn port_polls_match_single_steps_when_the_boot_rom_replies() {
+    for opcode in [0xcd, 0xcc, 0xec] {
+        for wide in [false, true] {
+            for delay in [3, 8, 14, 30] {
+                check_batch(
+                    0x80fc,
+                    &[opcode, 0x40, 0x21, 0xd0, 0xfb, 0xdb, 0],
+                    |cpu, sys| {
+                        if wide {
+                            cpu.e = false;
+                            cpu.p &= !(MEMORY | INDEX);
+                        }
+                        cpu.a = if wide { 0xbbaa } else { 0xaa };
+                        cpu.x = cpu.a;
+                        cpu.y = cpu.a;
+                        sys.apu.smp.run(2399 - delay, &mut sys.apu.bus);
+                    },
+                    &[191, 250, 301, 500, 999],
+                );
+            }
+        }
     }
 }
 
@@ -757,6 +887,20 @@ fn waits_stop_before_interrupts_and_frame_end() {
             );
         }
         check_batch(0x8000, code, |_, sys| sys.clock.v = 224, &[3000]);
+    }
+    // A masked, already asserted line must still wake WAI. Ordinary
+    // status polls may batch, but cannot run past an NMI.
+    for code in [&[0xcb, 0xdb][..], &[0xaf, 0x12, 0x42, 0, 0x10, 0xfa]] {
+        check_batch(
+            0x8000,
+            code,
+            |_, sys| {
+                sys.clock.irq_line = true;
+                sys.clock.nmi_pending = true;
+                sys.clock.nmi_trigger_pos = sys.clock.cycles + 329;
+            },
+            &[210, 400],
+        );
     }
     // Even a masked timer IRQ wakes WAI.
     check_batch(

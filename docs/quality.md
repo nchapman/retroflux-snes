@@ -265,9 +265,16 @@ memory. No loop bytes, addresses or per-program identifiers are exported.
   relocation; `timer` means timer output and `port` means CPU input port.
   Code overlapping I/O or reset vectors is unclassified. Taken conditional
   bit, compare-and-branch and decrement branches count under `other`.
-- Each folded WRAM or timer polling iteration contributes one branch to
+- Each folded, taken polling iteration contributes one branch to
   **all three** groups for its processor, including `folded` rather than
   `executed`. The initial interpreted branch still counts as `executed`.
+  In CPU port loops, a final untaken BNE still counts as an instruction
+  but not a back edge. A folded compare still synchronizes the SPC700 at
+  **every byte read**; folding removes CPU dispatch, not audio work.
+  For byte LDA of HVBJOY followed by BMI/BPL, VBlank stays constant
+  between scheduler events. Only the last load is needed, at its original
+  clock so HBlank and the data latch are correct. Register coverage builds
+  interpret both kinds of I/O loops to observe every read.
   WAI repeats and folded index updates are instructions, not back edges.
   Tracing disables batching. SPC700 branch completion can fall in a different
   host step from opcode fetch.
@@ -289,7 +296,8 @@ FRAME --frames 240 --sample --repeat 12`. Sample counts vary by host.
   leaf samples. Roughly 3,374 direct loads and 1,684 immediate compares per
   frame prompted a separate check of taken back edges across the route.
   Only batch complete, stable WRAM polls before the next deadline. The
-  interpreter must handle I/O and the iteration that reaches an event.
+  WRAM shortcut must reject I/O. The separate I/O paths above also leave
+  the iteration that reaches an event to the interpreter.
 
 Recheck the **whole** route with `mise run profile:compare -- --base 5c738c3
 --case ID --trials 10`. Window samples guide the investigation; they do not

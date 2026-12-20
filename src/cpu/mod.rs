@@ -330,7 +330,7 @@ impl Cpu {
             #[cfg(not(feature = "trace"))]
             if opcode == 0xcb
                 || (!self.waiting_for_interrupt
-                    && matches!(opcode, 0x90 | 0xb0 | 0xd0 | 0xf0)
+                    && matches!(opcode, 0x10 | 0x30 | 0x90 | 0xb0 | 0xd0 | 0xf0)
                     && matches!(pc.wrapping_sub(self.pc), 2..=5))
             {
                 self.skip_wait(sys, budget.saturating_sub(sys.clock.absolute - start));
@@ -395,10 +395,12 @@ impl Cpu {
     /// Clocks available for an uninterrupted batch, strictly before the
     /// first scheduler or interrupt deadline.
     #[cfg(not(feature = "trace"))]
-    fn batch_budget(sys: &System, remaining: u64) -> i32 {
+    fn batch_budget(&self, sys: &System, remaining: u64) -> i32 {
         let clock = &sys.clock;
         if clock.frame_end
-            || clock.irq_line
+            // WAI wakes even on a masked IRQ. Otherwise a stable masked
+            // line has no effect until a deadline or a status change.
+            || (clock.irq_line && (self.waiting_for_interrupt || self.p & IRQ_DISABLE == 0))
             || sys.cpu_irq_changing != 0
             || sys.slow_fetch
             || sys.dma_active()
@@ -445,7 +447,7 @@ impl Cpu {
         }
         // Three implied internal cycles plus all remaining fetches.
         let clocks = 3 * 6 + i32::from(length - 1) * sys.cpu_mem_speed;
-        if Self::batch_budget(sys, remaining) < clocks {
+        if self.batch_budget(sys, remaining) < clocks {
             return false;
         }
         #[cfg(feature = "profile")]
