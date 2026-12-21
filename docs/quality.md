@@ -4,9 +4,8 @@ The SDK boundary and machine owner are in `src/lib.rs`. Start with
 `src/bus.rs`, `src/clock.rs` and `src/system/events.rs` for CPU/device
 ordering. Cartridge mapping belongs in `src/cart.rs`; machine restore belongs
 in `src/state/`, not the host's battery buffer. The export adapts geometry,
-not CPU, PPU or audio behavior. The LoROM benchmark enables BG1 while
-incrementing direct-page RAM. Leave `RETROFLUX_SNES_ROM` and `IPL_REPLAY`
-unset for public checks.
+not CPU, PPU or audio behavior. Leave `RETROFLUX_SNES_ROM` and `IPL_REPLAY` unset
+for public checks.
 
 ## Public checks
 
@@ -101,8 +100,14 @@ line coverage gate. The `registers` feature is off in ordinary builds.
 
 ## Comparing throughput
 
-From a trusted checkout, run the two original LoROM probes (BG1 and
-pseudo-hires with overscan), or compare against a compatible local revision:
+The default run uses three original LoROM probes. `lorom-bg1` and `lorom-wide`
+increment direct-page RAM with BG1 enabled, the latter in pseudo-hires with
+overscan. `lorom-65c816-spc700` runs mixed-width register operations under
+forced blank while an uploaded SPC700 program increments a 16-bit counter
+and reports its high byte through an APU port.
+
+From a trusted checkout, run the probes or compare against a compatible local
+revision:
 
 ```sh
 cargo run --release --locked --example bench
