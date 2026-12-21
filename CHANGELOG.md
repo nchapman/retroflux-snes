@@ -1,6 +1,6 @@
 # Retroflux SNES changelog
 
-## 0.2.0-rc.1 — unreleased
+## 0.2.0 — 2026-12-21
 
 - Preserve the accepted raster if a host rejects a width change and retry
   on later frames. Reject unsupported DSP cartridge types explicitly.

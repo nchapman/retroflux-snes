@@ -1,6 +1,6 @@
 # Retroflux SNES
 
-[Download v0.1.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Source v0.2.0](https://github.com/nchapman/retroflux-snes/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
 
 One Rust SNES machine drives the native
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/CORE_SDK.md)
@@ -10,9 +10,8 @@ SPC700/DSP audio and two standard pads. The verification target is the frozen
 50-game NTSC suite, not general SNES compatibility. See [ROADMAP.md](ROADMAP.md)
 for evidence still needed.
 
-This development branch uses checked CPU decoders. The SDK and Lab pin
-`5f0edbb` is local: Cargo needs the revision cached or a trusted local
-Retroflux checkout configured as its Git source.
+The core uses checked CPU decoders. Cargo fetches the SDK and Lab at
+revision `5f0edbb` from GitHub.
 
 ## Play a cartridge
 
@@ -43,8 +42,8 @@ mise run build:export
 ```
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
-builds the pinned revision with Cargo and caches it across projects. This
-requires access to the local revision above. For a trusted development build, set
+builds the pinned revision with Cargo and caches it across projects.
+For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,

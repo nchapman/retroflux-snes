@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-snes"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "retroflux-compare",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-snes-libretro"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 dependencies = [
  "retroflux-libretro-export",
  "retroflux-sdk",
