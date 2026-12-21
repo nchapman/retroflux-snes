@@ -201,6 +201,10 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
             .map_err(|e| format!("cannot save SNES state: {e}").into())
     }
 
+    // restore_snapshot validates an isolated candidate before its infallible
+    // commit. No error path touches live RAM, AV negotiation or options.
+    const ATOMIC_RESTORE: bool = true;
+
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.restore_snapshot(bytes)
             .map_err(|e| format!("invalid SNES state: {e}").into())

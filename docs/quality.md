@@ -21,10 +21,12 @@ export and runs the original counter cartridge alongside the native session.
 It compares AV, both pads via WRAM, VRAM, v2 state bytes and battery data
 across restore, reset and a fresh load. The [C ABI tests](../libretro/src/tests.rs)
 change width and overscan in one load, reject and retry height updates, and
-check that soft reset preserves the host save and its address.
+check that soft reset preserves the host save and its address. They also
+submit a corrupt, full-size snapshot to `retro_unserialize`, then compare
+state bytes, battery data and the next step against a live native session.
 
-The Retroflux contributors’ [bridge at e069954](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L247-L293)
-compares [nominal modes](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
+The Retroflux contributors’ [bridge at 5f0edbb](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L247-L293)
+compares [nominal modes](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
 With a fixed 256-dot base and 512-dot maximum, width-only changes are local:
 a frontend declining `SET_GEOMETRY` rejects a height change, not hires.
 [Headless tests](../tests/headless.rs) therefore exercise `ExportCore` with a

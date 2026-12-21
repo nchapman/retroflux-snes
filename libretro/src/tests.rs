@@ -323,11 +323,39 @@ fn cross_restore(battery: bool) {
         if battery {
             assert_eq!(*ram, 19);
         }
-        // An exact-size bad restore stops the pinned SDK session.
-        exported[size - 1] ^= 1;
-        assert!(!retro_unserialize(exported.as_ptr().cast(), size));
+        check_rejection(&mut resumed, exported);
         retro_unload_game();
         retro_deinit();
+    }
+}
+
+fn check_rejection(resumed: &mut TestHost<native_core::Core>, mut exported: Vec<u8>) {
+    let size = exported.len();
+    let save = resumed.save_ram().unwrap();
+    let id = sys::RETRO_MEMORY_SAVE_RAM;
+    // SAFETY: cross_restore holds exclusive access to the loaded export.
+    // State buffers live through each call and save RAM is checked before use.
+    unsafe {
+        let ram = retro_get_memory_data(id).cast::<u8>();
+        // An exact-size checksum failure reaches the machine, unlike a short buffer.
+        let before = resumed.capture_state().unwrap();
+        exported[size - 1] ^= 1;
+        assert!(!retro_unserialize(exported.as_ptr().cast(), size));
+        assert!(retro_serialize(exported.as_mut_ptr().cast(), size));
+        assert!(exported == before);
+        if !save.is_empty() {
+            assert!(!ram.is_null());
+            assert_eq!(retro_get_memory_size(id), save.len());
+            assert_eq!(retro_get_memory_data(id).cast::<u8>(), ram);
+            assert_eq!(std::slice::from_raw_parts(ram, save.len()), save);
+        }
+        compare_step(resumed);
+        assert!(retro_serialize(exported.as_mut_ptr().cast(), size));
+        assert!(exported == resumed.capture_state().unwrap());
+        if !save.is_empty() {
+            assert_eq!(retro_get_memory_data(id).cast::<u8>(), ram);
+            assert_eq!(*ram, 20);
+        }
     }
 }
 

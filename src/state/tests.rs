@@ -1,5 +1,4 @@
-//! Exercise structural checks with valid checksums, independently of the
-//! SDK's policy of stopping a session after a rejected snapshot.
+//! Exercise structural checks with valid checksums below the SDK boundary.
 use super::*;
 use crate::{Content, Core, Emulator};
 

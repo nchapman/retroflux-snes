@@ -3,7 +3,7 @@
 [Download v0.1.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
 
 One Rust SNES machine drives the native
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/CORE_SDK.md)
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/CORE_SDK.md)
 adapter in `src/lib.rs` and the libretro export in `libretro/`. It implements
 plain LoROM and HiROM, 65C816 execution, timed DMA/HDMA, PPU rendering,
 SPC700/DSP audio and two standard pads. The verification target is the frozen
@@ -11,7 +11,7 @@ SPC700/DSP audio and two standard pads. The verification target is the frozen
 for evidence still needed.
 
 This development branch uses checked CPU decoders. The SDK and Lab pin
-`e069954` is local: Cargo needs the revision cached or a trusted local
+`5f0edbb` is local: Cargo needs the revision cached or a trusted local
 Retroflux checkout configured as its Git source.
 
 ## Play a cartridge
@@ -43,8 +43,8 @@ mise run build:export
 ```
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
-builds the pinned release with Cargo and caches it across projects. No global
-install or sibling checkout is needed. For a trusted development build, set
+builds the pinned revision with Cargo and caches it across projects. This
+requires access to the local revision above. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,
@@ -68,8 +68,9 @@ setting. The size stays fixed for that load. This is not a Snes9x state.
 Snapshots include volatile cartridge RAM but **do not rewind battery RAM**.
 To resume with the same persistent data, restore the matching host save first,
 then restore the snapshot. The host keeps its negotiated AV mode; the next
-picture requests any needed change. Invalid restores leave the machine intact,
-but the pinned SDK ends the affected session. Reload before retrying.
+picture requests any needed change. If the decoder rejects a snapshot, both
+native and libretro sessions keep their live state and battery data. Continue
+playing or retry with a compatible snapshot without reloading.
 
 ## Trusted local verification
 

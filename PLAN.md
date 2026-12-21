@@ -59,7 +59,7 @@ a game title is not a mapper and an unsupported chip is not plain LoROM.
 
 ## Snapshot boundary
 
-[Version 1](src/state/mod.rs) is a fixed-width little-endian record using
+[Version 2](src/state/mod.rs) is a fixed-width little-endian record using
 `retroflux-state` cursors. It binds the input image by BLAKE3 before header
 stripping or padding, checks the live direction option, and ends with a BLAKE3
 checksum for corruption detection, not authentication. The loaded board alone

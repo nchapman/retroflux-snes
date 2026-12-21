@@ -85,6 +85,11 @@ fn restore_neither_contains_nor_rewinds_host_battery() {
     assert!(!state.windows(64).any(|w| w == [0xe9; 64]));
     save[0] = 20;
     host.restore_save_ram(&save).unwrap();
+    let mut corrupt = state.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert!(host.restore_state(&corrupt).is_err());
+    assert!(host.capture_state().unwrap() == state);
+    assert_eq!(host.save_ram().unwrap(), save);
     host.restore_state(&state).unwrap();
     assert_eq!(host.save_ram().unwrap(), save);
     host.run_frames(1).unwrap();
