@@ -2,13 +2,11 @@
 //! before the data transfer. The bus owns split accesses at mapping boundaries.
 
 use super::addr;
-use super::{Access, Cpu, DECIMAL, ZERO};
+use super::{Access, Cpu, DECIMAL, NEGATIVE, ZERO};
 use crate::bus::Wrap;
 use crate::system::System;
 use retroflux_cpu::Word;
 
-#[cfg(test)]
-pub(super) type ReadOp = fn(&mut Cpu, u16);
 pub(super) type ModifyOp = fn(&mut Cpu, u16) -> u16;
 
 /// The wrap rule here applies to the data word, not to any pointer used
@@ -254,17 +252,22 @@ pub(super) fn ldy(cpu: &mut Cpu, value: u16) {
     }
 }
 
+// Memory BIT copies N/V from the operand, not the masked result.
+pub(super) fn bit_flags<W: Word + Clone>(a: W, value: W) -> (W::Flag, W::Flag, W::Flag) {
+    let negative = value.high_bit();
+    let overflow = value.clone().wrapping_shl(1).high_bit();
+    (negative, overflow, (a & value).is_zero())
+}
+
 fn bit(cpu: &mut Cpu, value: u16) {
-    if cpu.m() {
-        let v = value as u8;
-        cpu.set_overflow(v & 0x40 != 0);
-        set_zero(cpu, v & cpu.a as u8 == 0);
-        cpu.p = cpu.p & !0x80 | v & 0x80;
+    let (negative, overflow, zero) = if cpu.m() {
+        bit_flags(cpu.a as u8, value as u8)
     } else {
-        cpu.set_overflow(value & 0x4000 != 0);
-        set_zero(cpu, value & cpu.a == 0);
-        cpu.p = cpu.p & !0x80 | (value >> 8) as u8 & 0x80;
-    }
+        bit_flags(cpu.a, value)
+    };
+    cpu.set_overflow(overflow);
+    set_zero(cpu, zero);
+    cpu.p = (cpu.p & !NEGATIVE) | if negative { NEGATIVE } else { 0 };
 }
 
 fn compare(cpu: &mut Cpu, register: u16, value: u16, wide: bool) {

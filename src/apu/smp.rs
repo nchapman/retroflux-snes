@@ -7,7 +7,7 @@
 //! processor runs ahead of its deadline by exactly as many cycles as the
 //! reference does.
 
-use retroflux_cpu::Word;
+use retroflux_cpu::{Sum, Word};
 
 use super::boot;
 use super::bus::SpcBus;
@@ -718,6 +718,17 @@ crate::state::record!(Spc700 {
     wr,
 });
 
+// ADDW and SUBW ignore PSW.C. H comes from bit 3 of the high byte;
+// complementing the subtrahend gives both H and C in no-borrow polarity.
+fn word_sum<W: Word<Bits = u16> + Clone>(left: W, right: W, subtract: bool) -> Sum<W, W::Flag> {
+    let operand = if subtract {
+        right ^ W::constant(u16::MAX)
+    } else {
+        right
+    };
+    left.add_flags(operand, subtract.into(), 0x0fff)
+}
+
 impl Spc700 {
     pub(super) fn valid(&self) -> bool {
         (0..12).contains(&self.clock)
@@ -1021,16 +1032,7 @@ impl Spc700 {
         }
     }
 
-    // For subtraction, adding !right + C gives both C and H in the SPC's
-    // no-borrow polarity. Word operations take H from bit 3 of the high byte.
-    fn add<W: Word<Flag = bool> + Copy>(
-        &mut self,
-        left: W,
-        right: W,
-        carry: bool,
-        half_mask: W::Bits,
-    ) -> W {
-        let sum = left.add_flags(right, carry, half_mask);
+    fn apply_sum<W: Word<Flag = bool> + Copy>(&mut self, sum: Sum<W, bool>) -> W {
         self.psw = (self.psw & !(V | H | C))
             | (u8::from(sum.overflow) * V)
             | (u8::from(sum.low_carry) * H)
@@ -1064,8 +1066,8 @@ impl Spc700 {
                 value
             }
             Cmp => return self.compare(left, right),
-            Adc => self.add(left, right, self.carry(), 0x0f),
-            Sbc => self.add(left, !right, self.carry(), 0x0f),
+            Adc => self.apply_sum(left.add_flags(right, self.carry(), 0x0f)),
+            Sbc => self.apply_sum(left.add_flags(!right, self.carry(), 0x0f)),
         };
         match target {
             Target::A => self.a = result,
@@ -1176,11 +1178,7 @@ impl Spc700 {
     fn ya_op(&mut self, op: YaOp) {
         match op {
             Addw | Subw => {
-                let result = if matches!(op, Addw) {
-                    self.add(self.ya(), self.rd, false, 0x0fff)
-                } else {
-                    self.add(self.ya(), !self.rd, true, 0x0fff)
-                };
+                let result = self.apply_sum(word_sum(self.ya(), self.rd, matches!(op, Subw)));
                 [self.a, self.y] = result.to_le_bytes();
             }
             Cmpw => self.compare(self.ya(), self.rd),
@@ -1193,8 +1191,7 @@ impl Spc700 {
             Div => {
                 let dividend = u32::from(self.ya());
                 let divisor = u32::from(self.x);
-                // The quotient never overflows when the divisor is zero, so
-                // both divisions below have a non-zero divisor.
+                // X = 0 sets V and always takes the second path, whose divisor is 256.
                 let overflow = self.y >= self.x;
                 let half_borrow = self.y & 15 >= self.x & 15;
                 self.psw =

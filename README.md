@@ -3,7 +3,7 @@
 [Download v0.1.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
 
 One Rust SNES machine drives the native
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b26a31f7bd36b71938ed270d4660a6421c6f9228/CORE_SDK.md)
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/725bad65acd6e0ce2454fca0114cef5c3a0dceaf/CORE_SDK.md)
 adapter in `src/lib.rs` and the libretro export in `libretro/`. It implements
 plain LoROM and HiROM, 65C816 execution, timed DMA/HDMA, PPU rendering,
 SPC700/DSP audio and two standard pads. The verification target is the frozen
@@ -11,7 +11,7 @@ SPC700/DSP audio and two standard pads. The verification target is the frozen
 for evidence still needed.
 
 This development branch uses checked CPU decoders. The SDK and Lab pin
-`b26a31f` is local: Cargo needs the revision cached or a trusted local
+`725bad6` is local: Cargo needs the revision cached or a trusted local
 Retroflux checkout configured as its Git source.
 
 ## Play a cartridge

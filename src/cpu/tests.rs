@@ -207,28 +207,26 @@ fn packed_decimal_bytes_match_base_ten_arithmetic() {
         ((n / 10) << 4 | (n % 10)) as u16
     }
     let mut cpu = Cpu::new();
-    for a in 0..100 {
-        for b in 0..100 {
-            for carry in [false, true] {
-                let sum = a + b + i16::from(carry);
-                let diff = a - b - i16::from(!carry);
-                for (op, value, carry_out) in [
-                    (ops::adc as ops::ReadOp, sum, sum >= 100),
-                    (ops::sbc, diff, diff >= 0),
-                ] {
-                    cpu.p = MEMORY | INDEX | DECIMAL | u8::from(carry);
-                    cpu.a = 0xab00 | packed(a);
-                    op(&mut cpu, packed(b));
-                    let expected = packed(value.rem_euclid(100));
-                    assert_eq!(
-                        (cpu.a, cpu.carry()),
-                        (0xab00 | expected, carry_out),
-                        "a={a} b={b} carry={carry} value={value}"
-                    );
-                    assert_eq!(cpu.p & ZERO != 0, expected == 0);
-                    assert_eq!(cpu.p & NEGATIVE != 0, expected >= 0x80);
-                }
-            }
+    for (a, b, carry) in retroflux_cpu::operand_cases(0..100, [false, true]) {
+        let sum = a + b + i16::from(carry);
+        let diff = a - b - i16::from(!carry);
+        for (subtract, value, carry_out) in [(false, sum, sum >= 100), (true, diff, diff >= 0)] {
+            let op = if subtract { ops::sbc } else { ops::adc };
+            let preserved = MEMORY | INDEX | DECIMAL;
+            cpu.p = preserved | u8::from(carry);
+            cpu.a = 0xab00 | packed(a);
+            op(&mut cpu, packed(b));
+            let expected = packed(value.rem_euclid(100));
+            // V samples the uncorrected top digit, tested separately below.
+            let flags = preserved
+                | u8::from(carry_out)
+                | (expected as u8 & NEGATIVE)
+                | if expected == 0 { ZERO } else { 0 };
+            assert_eq!(
+                (cpu.a, cpu.p & !OVERFLOW),
+                (0xab00 | expected, flags),
+                "decimal a={a} b={b} carry={carry} subtract={subtract} value={value}"
+            );
         }
     }
 }
@@ -632,6 +630,71 @@ fn word_stores_write_the_low_byte_first() {
         0xa9, 0x10, 0x8d, 0x17, 0x21, 0x18, 0xfb, 0xc2, 0x20, 0xa9, 0x34, 0x12, 0x8d, 0x18, 0x21,
     ]);
     assert_eq!(&sys.ppu.vram[0x2000..0x2004], &[0x34, 0x12, 0x00, 0x00]);
+}
+
+#[test]
+fn word_bit_rebinds_operand_flags_independently_of_accumulator_overlap() {
+    use retroflux_cpu::record::Expr;
+
+    let (n, v, z) = ops::bit_flags(Expr::<u16, _>::Input(0), Expr::Input(1));
+    let (mut cpu, mut sys) = machine();
+    cpu.e = false;
+    sys.wram[..2].copy_from_slice(&[0x24, 0x40]); // BIT $40
+    let values = [0u16, 1, 0xc0, 0xff, 0x100, 0x3fff, 0x4000, 0x8000, 0xffff];
+    for (a, data, initial) in retroflux_cpu::operand_cases(values, [0, NEGATIVE | OVERFLOW | ZERO])
+    {
+        let preserved = INDEX | DECIMAL | IRQ_DISABLE | CARRY;
+        cpu.p = preserved | initial;
+        cpu.a = a;
+        cpu.set_pc_base(&mut sys, 0);
+        sys.wram[0x40..0x42].copy_from_slice(&data.to_le_bytes());
+        cpu.run(&mut sys, 1);
+
+        let high = data.to_be_bytes()[0];
+        let zero = a & data == 0;
+        let expected = preserved | (high & 0xc0) | if zero { ZERO } else { 0 };
+        assert_eq!(
+            (cpu.a, cpu.p, cpu.pc, sys.open_bus),
+            (a, expected, 2, high),
+            "BIT $40 A={a:04x} data={data:04x} initial NVZ={initial:02x}"
+        );
+        let read = |i| [a, data][i];
+        assert_eq!(
+            (n.eval(read), v.eval(read), z.eval(read)),
+            (data >= 0x8000, data & 0x4000 != 0, zero),
+            "recorded BIT $40 A={a:04x} data={data:04x}"
+        );
+    }
+}
+
+#[test]
+fn bit_immediate_preserves_nv_while_memory_uses_the_active_width() {
+    for (code, width, initial, expected) in [
+        (&[0x89, 0x80][..], MEMORY, OVERFLOW, OVERFLOW | ZERO),
+        (&[0x89, 0x80, 0x40], 0, NEGATIVE | ZERO, NEGATIVE),
+        (&[0x24, 0x40], MEMORY, OVERFLOW, NEGATIVE | ZERO),
+        (&[0x24, 0x40], 0, NEGATIVE | ZERO, OVERFLOW),
+    ] {
+        let (cpu, sys) = run_at(
+            0,
+            |cpu, sys| {
+                cpu.e = false;
+                cpu.p = width | initial | CARRY;
+                cpu.a = 0x4001;
+                sys.wram[0x40..0x42].copy_from_slice(&[0x80, 0x40]);
+            },
+            code,
+        );
+        assert_eq!(
+            (cpu.a, cpu.p, sys.open_bus),
+            (
+                0x4001,
+                width | expected | CARRY,
+                if width == MEMORY { 0x80 } else { 0x40 }
+            ),
+            "BIT {code:02x?} M={width:02x}"
+        );
+    }
 }
 
 #[test]
@@ -1452,12 +1515,31 @@ fn rom_prefetch_matches_window_reads_for_every_opcode() {
                 execute(&mut plain, false),
                 "opcode={opcode:02x} E={emulation} P={flags:02x}"
             );
-            assert_eq!(cached.clock, plain.clock);
-            assert_eq!(cached.open_bus, plain.open_bus);
-            assert_eq!(cached.cpu_pc_base, plain.cpu_pc_base);
-            assert_eq!(cached.cpu_pc_window, plain.cpu_pc_window);
-            assert_eq!(cached.cpu_mem_speed, plain.cpu_mem_speed);
-            assert!(cached.wram == plain.wram);
+            let bus = |sys: &System| {
+                (
+                    sys.open_bus,
+                    sys.cpu_pc_base,
+                    sys.cpu_pc_window,
+                    sys.cpu_mem_speed,
+                )
+            };
+            assert_eq!(
+                (&cached.clock, bus(&cached)),
+                (&plain.clock, bus(&plain)),
+                "opcode={opcode:02x} E={emulation} P={flags:02x}"
+            );
+            if cached.wram != plain.wram {
+                let offset = cached
+                    .wram
+                    .iter()
+                    .zip(plain.wram.iter())
+                    .position(|(a, b)| a != b)
+                    .unwrap();
+                assert_eq!(
+                    cached.wram[offset], plain.wram[offset],
+                    "opcode={opcode:02x} E={emulation} P={flags:02x} WRAM+{offset:05x}"
+                );
+            }
         }
     }
 }

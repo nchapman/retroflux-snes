@@ -138,16 +138,37 @@ fn opcode_handlers_resume_at_every_deadline() {
                 for cycles in [split, length - split] {
                     fast.run(cycles, &mut bus);
                     run_single_cycles(&mut slow, &mut other, cycles);
-                    assert_eq!(fast, slow, "opcode {opcode:02x}, split {split}");
-                    assert!(fast.valid(), "opcode {opcode:02x}, split {split}");
-                    assert_eq!(bus.now, other.now);
-                    assert_eq!(bus.dsp_clock, other.dsp_clock);
-                    assert_eq!(bus.timers, other.timers);
+                    let events = &bus.trace.as_ref().unwrap().events;
+                    let context = || {
+                        format!(
+                            "opcode {opcode:02x} operand {operand:02x}, split {split}/{length}, run {cycles}: {fast:?}, ports {events:?}"
+                        )
+                    };
+                    assert_eq!(fast, slow, "{}", context());
+                    assert!(fast.valid(), "{}", context());
+                    assert_eq!(bus.now, other.now, "{}", context());
+                    assert_eq!(bus.dsp_clock, other.dsp_clock, "{}", context());
+                    assert_eq!(bus.timers, other.timers, "{}", context());
                     assert_eq!(
-                        bus.trace.as_ref().unwrap().events,
-                        other.trace.as_ref().unwrap().events
+                        events,
+                        &other.trace.as_ref().unwrap().events,
+                        "{}",
+                        context()
                     );
-                    assert!(bus.ram == other.ram, "opcode {opcode:02x}, split {split}");
+                    if bus.ram != other.ram {
+                        let addr = bus
+                            .ram
+                            .iter()
+                            .zip(other.ram.iter())
+                            .position(|(a, b)| a != b)
+                            .unwrap();
+                        panic!(
+                            "{}: RAM ${addr:04x} = {:02x}, expected {:02x}",
+                            context(),
+                            bus.ram[addr],
+                            other.ram[addr]
+                        );
+                    }
                 }
                 assert_eq!(fast.step, 0, "opcode {opcode:02x}, split {split}");
             }
@@ -407,6 +428,91 @@ fn word_arithmetic_uses_bit_eleven_for_half_carry_and_ignores_carry_in() {
                 (cpu.ya(), cpu.psw),
                 (result, flags | (psw & preserved)),
                 "{opcode:02x}: {left:04x} {right:04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recorded_word_arithmetic_rebinds_ya_and_memory_across_carry_boundaries() {
+    use retroflux_cpu::{Sum, operand_cases, record::Expr};
+
+    let values = [0u16, 1, 0xff, 0x100, 0xfff, 0x1000, 0x7fff, 0x8000, 0xffff];
+    for (opcode, subtract) in [(0x7a, false), (0x9a, true)] {
+        let plan = super::word_sum(Expr::Input(0), Expr::Input(1), subtract);
+        let (mut cpu, mut bus) = fixture(opcode, 0x20);
+        for (ya, memory, psw) in operand_cases(values, [0, C | V | H | I]) {
+            let combine = |a: i32, b: i32| if subtract { a - b } else { a + b };
+            let wide = combine(i32::from(ya), i32::from(memory));
+            let signed = combine(i32::from(ya as i16), i32::from(memory as i16));
+            let low = combine(i32::from(ya % 4096), i32::from(memory % 4096));
+            let expected = Sum {
+                value: wide as u16,
+                low_carry: if subtract { low >= 0 } else { low >= 4096 },
+                carry: if subtract { wide >= 0 } else { wide > 65535 },
+                overflow: i16::try_from(signed).is_err(),
+            };
+            let read = |index| [ya, memory][index];
+            let recorded = Sum {
+                value: plan.value.eval(read),
+                low_carry: plan.low_carry.eval(read),
+                carry: plan.carry.eval(read),
+                overflow: plan.overflow.eval(read),
+            };
+            assert_eq!(
+                recorded, expected,
+                "{opcode:02x}: YA={ya:04x} dp={memory:04x}"
+            );
+
+            cpu.pc = 0x200;
+            [cpu.a, cpu.y] = ya.to_le_bytes();
+            cpu.psw = psw;
+            bus.ram[0x20..0x22].copy_from_slice(&memory.to_le_bytes());
+            cpu.run(5, &mut bus);
+            let nz = match expected.value {
+                0 => Z,
+                0x8000.. => N,
+                _ => 0,
+            };
+            let flags = (psw & I)
+                | nz
+                | if expected.overflow { V } else { 0 }
+                | if expected.low_carry { H } else { 0 }
+                | if expected.carry { C } else { 0 };
+            assert_eq!(
+                (cpu.ya(), cpu.psw),
+                (expected.value, flags),
+                "{opcode:02x}: YA={ya:04x} dp={memory:04x} psw={psw:02x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn div_distinguishes_overflow_from_the_nine_bit_limit_and_handles_zero() {
+    // YA, X, quotient, remainder, affected flags. V sets at Y=X, but
+    // the nonstandard quotient starts only at Y=2X (including X=0).
+    for (ya, x, a, y, flags) in [
+        (0x0207u16, 3, 0xad, 0, N),
+        (0x0fff, 0x10, 0xff, 0x0f, N | H),
+        (0x1001, 0x10, 0, 1, Z | V | H),
+        (0x1023, 0x0f, 0x13, 6, V),
+        (0x1fff, 0x10, 0xff, 0x0f, N | V | H),
+        (0x2000, 0x10, 0xff, 0x10, N | V | H),
+        (0x20f1, 0x10, 0xfe, 0x11, N | V | H),
+        (0x00ff, 0, 0xff, 0xff, N | V | H),
+        (0xff42, 0, 0, 0x42, Z | V | H),
+    ] {
+        for psw in [0, 0xff] {
+            let (mut cpu, mut bus) = fixture(0x9e, 0);
+            [cpu.a, cpu.y] = ya.to_le_bytes();
+            cpu.x = x;
+            cpu.psw = psw;
+            cpu.run(1, &mut bus);
+            assert_eq!(
+                (cpu.a, cpu.y, cpu.x, cpu.psw, cpu.pc, cpu.clock),
+                (a, y, x, flags | (psw & (P | B | I | C)), 0x201, 11),
+                "DIV YA={ya:04x} X={x:02x} psw={psw:02x}"
             );
         }
     }
