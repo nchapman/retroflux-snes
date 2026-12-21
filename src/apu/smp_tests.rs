@@ -1,4 +1,4 @@
-use super::{Spc700, SpcBus, Timer, opcode_steps};
+use super::{B, C, H, I, N, P, Spc700, SpcBus, Timer, V, Z, opcode_steps};
 use crate::apu::bus::PortTrace;
 
 #[test]
@@ -167,6 +167,123 @@ fn table_calls_select_descending_vectors_and_push_the_next_pc() {
     }
 }
 
+fn byte_nz(value: u8) -> u8 {
+    match value {
+        0 => Z,
+        0x80.. => N,
+        _ => 0,
+    }
+}
+
+#[test]
+fn byte_arithmetic_matches_wide_signed_and_unsigned_ranges() {
+    let (mut cpu, mut bus) = fixture(0, 0);
+    for (a, b, psw) in retroflux_cpu::byte_cases([0, 0xff]) {
+        let carry = i16::from(psw & C);
+        let borrow = 1 - carry;
+        let (x, y) = (i16::from(a), i16::from(b));
+        let (sx, sy) = (i16::from(a as i8), i16::from(b as i8));
+        for (opcode, wide, signed, half) in [
+            (
+                0x88,
+                x + y + carry,
+                sx + sy + carry,
+                (x & 15) + (y & 15) + carry >= 16,
+            ),
+            (
+                0xa8,
+                x - y - borrow,
+                sx - sy - borrow,
+                (x & 15) >= (y & 15) + borrow,
+            ),
+        ] {
+            cpu.pc = 0x200;
+            cpu.a = a;
+            cpu.psw = psw;
+            bus.ram[0x200..0x202].copy_from_slice(&[opcode, b]);
+            cpu.run(2, &mut bus);
+            let result = wide as u8;
+            let carry_out = if opcode == 0x88 {
+                wide > 255
+            } else {
+                wide >= 0
+            };
+            let expected = (psw & (P | B | I))
+                | byte_nz(result)
+                | if half { H } else { 0 }
+                | if i8::try_from(signed).is_err() { V } else { 0 }
+                | if carry_out { C } else { 0 };
+            assert_eq!(
+                (cpu.a, cpu.psw),
+                (result, expected),
+                "{opcode:02x}: {a:02x} {b:02x} psw={psw:02x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn word_arithmetic_uses_bit_eleven_for_half_carry_and_ignores_carry_in() {
+    for (opcode, left, right, result, flags) in [
+        (0x7a, 0x00ff, 1, 0x0100, 0),
+        (0x7a, 0x0fff, 1, 0x1000, H),
+        (0x7a, 0x7fff, 1, 0x8000, N | V | H),
+        (0x7a, 0x8000, 0x8000, 0, Z | V | C),
+        (0x7a, 0xffff, 2, 1, H | C),
+        (0x9a, 0x0100, 1, 0x00ff, H | C),
+        (0x9a, 0x1000, 1, 0x0fff, C),
+        (0x9a, 0x8000, 1, 0x7fff, V | C),
+        (0x9a, 0, 1, 0xffff, N),
+        (0x9a, 0xffff, 0xffff, 0, Z | H | C),
+        (0x5a, 0, 1, 0, N),
+        (0x5a, 1, 1, 1, Z | C),
+        (0x5a, 0xffff, 0, 0xffff, N | C),
+    ] {
+        for psw in [0, 0xff] {
+            let (mut cpu, mut bus) = fixture(opcode, 0x20);
+            cpu.psw = psw;
+            [cpu.a, cpu.y] = u16::to_le_bytes(left);
+            let address = if psw & P == 0 { 0x20 } else { 0x120 };
+            bus.ram[address..address + 2].copy_from_slice(&u16::to_le_bytes(right));
+            let compare = opcode == 0x5a;
+            cpu.run(if compare { 4 } else { 5 }, &mut bus);
+            let preserved = if compare {
+                P | B | I | V | H
+            } else {
+                P | B | I
+            };
+            assert_eq!(
+                (cpu.ya(), cpu.psw),
+                (result, flags | (psw & preserved)),
+                "{opcode:02x}: {left:04x} {right:04x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn decimal_adjust_preserves_half_carry_and_handles_invalid_digits() {
+    for (opcode, a, input, result, carry) in [
+        (0xdf, 0x99, 0, 0x99, 0),
+        (0xdf, 0x9a, 0, 0, C),
+        (0xdf, 0x12, C, 0x72, C),
+        (0xdf, 0x12, H, 0x18, 0),
+        (0xdf, 0xff, H | C, 0x65, C),
+        (0xbe, 0x99, H | C, 0x99, C),
+        (0xbe, 0x9a, H | C, 0x34, 0),
+        (0xbe, 0x12, H, 0xb2, 0),
+        (0xbe, 0x12, C, 0x0c, C),
+        (0xbe, 0, 0, 0x9a, 0),
+    ] {
+        let (mut cpu, mut bus) = fixture(opcode, 0);
+        cpu.a = a;
+        cpu.psw = input | V | P | B | I | N | Z;
+        cpu.run(3, &mut bus);
+        let flags = V | P | B | I | (input & H) | carry | byte_nz(result);
+        assert_eq!((cpu.a, cpu.psw), (result, flags), "{opcode:02x}: {a:02x}");
+    }
+}
+
 #[test]
 fn direct_page_pairs_read_source_first_and_compare_never_writes() {
     for (opcode, result) in [
@@ -223,6 +340,66 @@ fn direct_page_copy_latches_source_before_fetching_destination() {
         bus.trace.unwrap().events,
         [(16, false, 0xf4, 0x37), (18, true, 0xf5, 0x37)]
     );
+}
+
+#[test]
+fn shifts_and_rotates_distinguish_incoming_and_outgoing_carry() {
+    let (mut cpu, mut bus) = fixture(0, 0);
+    for a in 0..=u8::MAX {
+        for carry in [0, C] {
+            for (opcode, result, outgoing) in [
+                (0x1c, a.wrapping_mul(2), a >= 128),
+                (0x3c, a.wrapping_mul(2) + carry, a >= 128),
+                (0x5c, a / 2, a % 2 == 1),
+                (0x7c, a / 2 + carry * 128, a % 2 == 1),
+            ] {
+                cpu.pc = 0x200;
+                cpu.a = a;
+                cpu.psw = !C | carry;
+                bus.ram[0x200] = opcode;
+                cpu.run(2, &mut bus);
+                let flags = V | P | B | H | I | byte_nz(result) | u8::from(outgoing);
+                assert_eq!(
+                    (cpu.a, cpu.psw),
+                    (result, flags),
+                    "{opcode:02x}: {a:02x} carry={carry}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn absolute_bit_operations_update_only_carry_or_the_selected_bit() {
+    for bit in 0..8 {
+        let mask = 1 << bit;
+        for carry in [false, true] {
+            for set in [false, true] {
+                for (opcode, cycles, new_carry, new_bit) in [
+                    (0x0a, 5, carry || set, set),
+                    (0x2a, 5, carry || !set, set),
+                    (0x4a, 4, carry && set, set),
+                    (0x6a, 4, carry && !set, set),
+                    (0x8a, 5, carry ^ set, set),
+                    (0xaa, 4, set, set),
+                    (0xca, 6, carry, carry),
+                    (0xea, 5, carry, !set),
+                ] {
+                    let (mut cpu, mut bus) = fixture(opcode, 0x45);
+                    bus.ram[0x202] = bit << 5 | 0x13;
+                    bus.ram[0x1345] = if set { mask } else { !mask };
+                    cpu.psw = !C | u8::from(carry);
+                    cpu.run(cycles, &mut bus);
+                    let expected = (if set { 0 } else { !mask }) | if new_bit { mask } else { 0 };
+                    assert_eq!(
+                        (cpu.psw, bus.ram[0x1345]),
+                        (!C | u8::from(new_carry), expected),
+                        "{opcode:02x}: bit={bit} set={set} carry={carry}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

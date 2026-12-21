@@ -11,6 +11,7 @@ use super::addr::{self};
 use super::{Access, Cpu, DECIMAL, ZERO};
 use crate::bus::Wrap;
 use crate::system::System;
+use retroflux_cpu::Word;
 
 pub(super) type AddrFn = fn(&mut Cpu, &mut System, Access) -> u32;
 pub(super) type ReadOp = fn(&mut Cpu, u16);
@@ -379,35 +380,18 @@ read_ops! {
 /* Register operations on a fetched value ***********************************/
 
 pub(super) fn ora(cpu: &mut Cpu, value: u16) {
-    if cpu.m() {
-        cpu.a = (cpu.a & 0xff00) | (cpu.a | value) & 0x00ff;
-        cpu.set_zn8(cpu.a as u8);
-    } else {
-        cpu.a |= value;
-        cpu.set_zn16(cpu.a);
-    }
+    lda(cpu, cpu.a | value);
 }
 
 pub(super) fn and(cpu: &mut Cpu, value: u16) {
-    if cpu.m() {
-        cpu.a = (cpu.a & 0xff00) | cpu.a & value & 0x00ff;
-        cpu.set_zn8(cpu.a as u8);
-    } else {
-        cpu.a &= value;
-        cpu.set_zn16(cpu.a);
-    }
+    lda(cpu, cpu.a & value);
 }
 
 pub(super) fn eor(cpu: &mut Cpu, value: u16) {
-    if cpu.m() {
-        cpu.a = (cpu.a & 0xff00) | (cpu.a ^ value) & 0x00ff;
-        cpu.set_zn8(cpu.a as u8);
-    } else {
-        cpu.a ^= value;
-        cpu.set_zn16(cpu.a);
-    }
+    lda(cpu, cpu.a ^ value);
 }
 
+// Loads, transfers and arithmetic share destination-width writeback and N/Z.
 pub(super) fn lda(cpu: &mut Cpu, value: u16) {
     if cpu.m() {
         cpu.a = (cpu.a & 0xff00) | value & 0x00ff;
@@ -452,13 +436,14 @@ fn bit(cpu: &mut Cpu, value: u16) {
 }
 
 fn compare(cpu: &mut Cpu, register: u16, value: u16, wide: bool) {
-    let masked = if wide { register } else { register & 0x00ff };
-    let diff = i32::from(masked) - i32::from(value);
-    cpu.set_carry(diff >= 0);
     if wide {
-        cpu.set_zn16(diff as u16)
+        let (diff, borrow) = register.overflowing_sub(value);
+        cpu.set_carry(!borrow);
+        cpu.set_zn16(diff);
     } else {
-        cpu.set_zn8(diff as u8)
+        let (diff, borrow) = (register as u8).overflowing_sub(value as u8);
+        cpu.set_carry(!borrow);
+        cpu.set_zn8(diff);
     }
 }
 
@@ -476,152 +461,73 @@ pub(super) fn cmp_y(cpu: &mut Cpu, value: u16) {
 
 pub(super) fn adc(cpu: &mut Cpu, value: u16) {
     if cpu.p & DECIMAL != 0 {
-        if cpu.m() {
-            adc_decimal8(cpu, value as u8)
-        } else {
-            adc_decimal16(cpu, value)
-        }
-        return;
+        decimal(cpu, value, false);
+    } else {
+        binary(cpu, value);
     }
-    let mask = sign_mask(cpu);
-    let limit = mask << 1;
-    let a = cpu.a & (limit - 1) as u16;
-    let sum = u32::from(a) + u32::from(value) + u32::from(cpu.carry());
-    cpu.set_carry(sum >= limit);
-    cpu.set_overflow(!(a ^ value) & (value ^ sum as u16) & mask as u16 != 0);
-    store_result(cpu, sum as u16 & (limit - 1) as u16);
 }
 
 pub(super) fn sbc(cpu: &mut Cpu, value: u16) {
+    // A - value - !C = A + !value + C; carry out means no borrow.
     if cpu.p & DECIMAL != 0 {
-        if cpu.m() {
-            sbc_decimal8(cpu, value as u8)
-        } else {
-            sbc_decimal16(cpu, value)
-        }
-        return;
-    }
-    let mask = sign_mask(cpu);
-    let limit = mask << 1;
-    let a = cpu.a & (limit - 1) as u16;
-    let diff = i32::from(a) - i32::from(value) + i32::from(cpu.carry()) - 1;
-    cpu.set_carry(diff >= 0);
-    cpu.set_overflow((a ^ value) & (a ^ diff as u16) & mask as u16 != 0);
-    store_result(cpu, diff as u16 & (limit - 1) as u16);
-}
-
-/// Store an arithmetic result into A honouring the memory select flag.
-fn store_result(cpu: &mut Cpu, result: u16) {
-    if cpu.m() {
-        cpu.a = (cpu.a & 0xff00) | result & 0x00ff;
-        cpu.set_zn8(cpu.a as u8);
+        decimal(cpu, !value, true);
     } else {
-        cpu.a = result;
-        cpu.set_zn16(result);
+        binary(cpu, !value);
     }
 }
 
-#[cold]
-fn adc_decimal8(cpu: &mut Cpu, v: u8) {
-    let a = cpu.a as u8;
-    let mut r = u32::from(a & 0x0f) + u32::from(v & 0x0f) + u32::from(cpu.carry());
-    if r > 9 {
-        r += 6;
-    }
-    let c = u32::from(r > 0x0f);
-    r = u32::from(a & 0xf0) + u32::from(v & 0xf0) + (r & 0x0f) + c * 0x10;
-    cpu.set_overflow((a & 0x80) == (v & 0x80) && (a & 0x80) != (r as u8 & 0x80));
-    if r > 0x9f {
-        r += 0x60;
-    }
-    cpu.set_carry(r > 0xff);
-    store_result(cpu, (r & 0xff) as u16);
+fn binary(cpu: &mut Cpu, rhs: u16) {
+    let (result, carry, overflow) = if cpu.m() {
+        let sum = (cpu.a as u8).add_flags(rhs as u8, cpu.carry(), 0);
+        (u16::from(sum.value), sum.carry, sum.overflow)
+    } else {
+        let sum = cpu.a.add_flags(rhs, cpu.carry(), 0);
+        (sum.value, sum.carry, sum.overflow)
+    };
+    cpu.set_carry(carry);
+    cpu.set_overflow(overflow);
+    lda(cpu, result);
 }
 
 #[cold]
-fn adc_decimal16(cpu: &mut Cpu, v: u16) {
-    let a = cpu.a;
-    let mut r = u32::from(a & 0x000f) + u32::from(v & 0x000f) + u32::from(cpu.carry());
-    if r > 0x0009 {
-        r += 0x0006;
+fn decimal(cpu: &mut Cpu, rhs: u16, subtract: bool) {
+    let top = if cpu.m() { 4 } else { 12 };
+    let mut result = 0;
+    let mut carry = cpu.carry();
+    for shift in (0..=top).step_by(4) {
+        let a = (cpu.a >> shift) & 0xf;
+        let b = (rhs >> shift) & 0xf;
+        let sum = a + b + u16::from(carry);
+        // V samples the unadjusted top digit, including earlier decimal carries.
+        if shift == top {
+            cpu.set_overflow(!(a ^ b) & (a ^ sum) & 8 != 0);
+        }
+        // Only one carry propagates, even for non-BCD input digits.
+        carry = if subtract { sum >= 16 } else { sum >= 10 };
+        let digit = if subtract && !carry {
+            sum.wrapping_sub(6)
+        } else if !subtract && carry {
+            sum + 6
+        } else {
+            sum
+        };
+        result |= (digit & 0xf) << shift;
     }
-    let mut c = u32::from(r > 0x000f);
-    r = u32::from(a & 0x00f0) + u32::from(v & 0x00f0) + (r & 0x000f) + c * 0x10;
-    if r > 0x009f {
-        r += 0x0060;
-    }
-    c = u32::from(r > 0x00ff);
-    r = u32::from(a & 0x0f00) + u32::from(v & 0x0f00) + (r & 0x00ff) + c * 0x100;
-    if r > 0x09ff {
-        r += 0x0600;
-    }
-    c = u32::from(r > 0x0fff);
-    r = u32::from(a & 0xf000) + u32::from(v & 0xf000) + (r & 0x0fff) + c * 0x1000;
-    cpu.set_overflow((a & 0x8000) == (v & 0x8000) && u32::from(a & 0x8000) != r & 0x8000);
-    if r > 0x9fff {
-        r += 0x6000;
-    }
-    cpu.set_carry(r > 0xffff);
-    store_result(cpu, r as u16);
-}
-
-#[cold]
-fn sbc_decimal8(cpu: &mut Cpu, v: u8) {
-    let a = cpu.a as u8;
-    let v = !v;
-    let mut r = i32::from(a & 0x0f) + i32::from(v & 0x0f) + i32::from(cpu.carry());
-    if r < 0x10 {
-        r -= 6;
-    }
-    let c = i32::from(r > 0x0f);
-    r = i32::from(a & 0xf0) + i32::from(v & 0xf0) + (r & 0x0f) + c * 0x10;
-    cpu.set_overflow((a & 0x80) == (v & 0x80) && (a & 0x80) != (r as u8 & 0x80));
-    if r < 0x100 {
-        r -= 0x60;
-    }
-    cpu.set_carry(r > 0xff);
-    store_result(cpu, r as u16 & 0x00ff);
-}
-
-#[cold]
-fn sbc_decimal16(cpu: &mut Cpu, v: u16) {
-    let a = cpu.a;
-    let v = !v;
-    let mut r = i32::from(a & 0x000f) + i32::from(v & 0x000f) + i32::from(cpu.carry());
-    if r < 0x10 {
-        r -= 0x6;
-    }
-    let mut c = i32::from(r > 0x0f);
-    r = i32::from(a & 0x00f0) + i32::from(v & 0x00f0) + (r & 0x000f) + c * 0x10;
-    if r < 0x100 {
-        r -= 0x60;
-    }
-    c = i32::from(r > 0xff);
-    r = i32::from(a & 0x0f00) + i32::from(v & 0x0f00) + (r & 0x00ff) + c * 0x100;
-    if r < 0x1000 {
-        r -= 0x600;
-    }
-    c = i32::from(r > 0xfff);
-    r = i32::from(a & 0xf000) + i32::from(v & 0xf000) + (r & 0x0fff) + c * 0x1000;
-    cpu.set_overflow((a ^ v) & 0x8000 == 0 && (a ^ r as u16) & 0x8000 != 0);
-    if r < 0x10000 {
-        r -= 0x6000;
-    }
-    cpu.set_carry(r > 0xffff);
-    store_result(cpu, r as u16);
+    cpu.set_carry(carry);
+    lda(cpu, result);
 }
 
 /* Read-modify-write operations ******************************************** */
 
-/// Bit mask of the sign bit for the current memory width.
-fn sign_mask(cpu: &Cpu) -> u32 {
-    if cpu.m() { 0x0080 } else { 0x8000 }
-}
-
 pub(super) fn asl(cpu: &mut Cpu, value: u16) -> u16 {
-    let sign = sign_mask(cpu);
-    cpu.set_carry(u32::from(value) & sign != 0);
-    ((u32::from(value) << 1) & ((sign << 1) - 1)) as u16
+    if cpu.m() {
+        let byte = value as u8;
+        cpu.set_carry(byte.high_bit());
+        u16::from(byte << 1)
+    } else {
+        cpu.set_carry(value.high_bit());
+        value << 1
+    }
 }
 
 pub(super) fn lsr(cpu: &mut Cpu, value: u16) -> u16 {
@@ -630,17 +536,13 @@ pub(super) fn lsr(cpu: &mut Cpu, value: u16) -> u16 {
 }
 
 pub(super) fn rol(cpu: &mut Cpu, value: u16) -> u16 {
-    let sign = sign_mask(cpu);
     let carry_in = cpu.carry();
-    cpu.set_carry(u32::from(value) & sign != 0);
-    (((u32::from(value) << 1) & ((sign << 1) - 1)) | u32::from(carry_in)) as u16
+    asl(cpu, value) | u16::from(carry_in)
 }
 
 pub(super) fn ror(cpu: &mut Cpu, value: u16) -> u16 {
-    let sign = sign_mask(cpu);
-    let carry_in = cpu.carry();
-    cpu.set_carry(value & 1 != 0);
-    ((u32::from(value) >> 1) | (u32::from(carry_in) * sign)) as u16
+    let carry_in = u16::from(cpu.carry()) << if cpu.m() { 7 } else { 15 };
+    lsr(cpu, value) | carry_in
 }
 
 pub(super) fn inc(_cpu: &mut Cpu, value: u16) -> u16 {
@@ -656,26 +558,13 @@ pub(super) fn acc_shift(cpu: &mut Cpu, sys: &mut System, op: ModifyOp) {
     let value = if cpu.m() { cpu.a & 0x00ff } else { cpu.a };
     let result = op(cpu, value);
     sys.tick(6);
-    if cpu.m() {
-        cpu.a = (cpu.a & 0xff00) | result & 0x00ff;
-        cpu.set_zn8(cpu.a as u8);
-    } else {
-        cpu.a = result;
-        cpu.set_zn16(result);
-    }
+    lda(cpu, result);
 }
 
 /// Increment or decrement the accumulator by `delta` (1 or -1).
 pub(super) fn acc_step(cpu: &mut Cpu, sys: &mut System, delta: i16) {
     sys.tick(6);
-    if cpu.m() {
-        let result = (cpu.a as u8).wrapping_add(delta as u8);
-        cpu.a = (cpu.a & 0xff00) | u16::from(result);
-        cpu.set_zn8(result);
-    } else {
-        cpu.a = cpu.a.wrapping_add(delta as u16);
-        cpu.set_zn16(cpu.a);
-    }
+    lda(cpu, cpu.a.wrapping_add_signed(delta));
 }
 
 /// Apply the immediate BIT test (Z only).

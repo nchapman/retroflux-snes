@@ -174,6 +174,159 @@ fn stores_use_the_index_width() {
 }
 
 #[test]
+fn binary_byte_arithmetic_matches_widened_signed_and_unsigned_math() {
+    let mut cpu = Cpu::new();
+    let preserved = MEMORY | INDEX | IRQ_DISABLE;
+    for (a, b, carry) in retroflux_cpu::byte_cases([false, true]) {
+        for subtract in [false, true] {
+            cpu.a = 0x5a00 | u16::from(a);
+            cpu.p = preserved | NEGATIVE | ZERO | OVERFLOW | u8::from(carry);
+            let math = |lhs: i16, rhs: i16| {
+                if subtract {
+                    lhs - rhs - i16::from(!carry)
+                } else {
+                    lhs + rhs + i16::from(carry)
+                }
+            };
+            let unsigned = math(i16::from(a), i16::from(b));
+            let signed = math(i16::from(a as i8), i16::from(b as i8));
+            let result = unsigned as u8;
+            let mut flags = preserved | (result & NEGATIVE);
+            if result == 0 {
+                flags |= ZERO;
+            }
+            if i8::try_from(signed).is_err() {
+                flags |= OVERFLOW;
+            }
+            if unsigned >= (if subtract { 0 } else { 256 }) {
+                flags |= CARRY;
+            }
+            let op = if subtract { ops::sbc } else { ops::adc };
+            op(&mut cpu, u16::from(b));
+            assert_eq!(
+                (cpu.a, cpu.p),
+                (0x5a00 | u16::from(result), flags),
+                "a={a} b={b} carry={carry} subtract={subtract}"
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_decimal_bytes_match_base_ten_arithmetic() {
+    fn packed(n: i16) -> u16 {
+        ((n / 10) << 4 | (n % 10)) as u16
+    }
+    let mut cpu = Cpu::new();
+    for a in 0..100 {
+        for b in 0..100 {
+            for carry in [false, true] {
+                let sum = a + b + i16::from(carry);
+                let diff = a - b - i16::from(!carry);
+                for (op, value, carry_out) in [
+                    (ops::adc as ops::ReadOp, sum, sum >= 100),
+                    (ops::sbc, diff, diff >= 0),
+                ] {
+                    cpu.p = MEMORY | INDEX | DECIMAL | u8::from(carry);
+                    cpu.a = 0xab00 | packed(a);
+                    op(&mut cpu, packed(b));
+                    let expected = packed(value.rem_euclid(100));
+                    assert_eq!(
+                        (cpu.a, cpu.carry()),
+                        (0xab00 | expected, carry_out),
+                        "a={a} b={b} carry={carry} value={value}"
+                    );
+                    assert_eq!(cpu.p & ZERO != 0, expected == 0);
+                    assert_eq!(cpu.p & NEGATIVE != 0, expected >= 0x80);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn word_arithmetic_and_decimal_corrections_set_flags_at_the_right_stage() {
+    let mut cpu = Cpu::new();
+    cpu.e = false;
+    // V sees the top digit before its decimal correction. Even non-BCD
+    // nibbles pass only one carry or borrow to the next digit.
+    for (subtract, mode, a, b, expected, flags) in [
+        (false, CARRY, 0x7fff, 0, 0x8000, NEGATIVE | OVERFLOW),
+        (false, CARRY, 0, 0xffff, 0, CARRY | ZERO),
+        (true, 0, 0x8000, 0, 0x7fff, CARRY | OVERFLOW),
+        (true, 0, 0, 0xffff, 0, ZERO),
+        (
+            false,
+            DECIMAL | CARRY,
+            0x7999,
+            0,
+            0x8000,
+            NEGATIVE | OVERFLOW,
+        ),
+        (false, DECIMAL, 0x5000, 0x5000, 0, ZERO | CARRY | OVERFLOW),
+        (false, DECIMAL, 0x9999, 1, 0, ZERO | CARRY),
+        (true, DECIMAL, 0x8000, 0, 0x7999, CARRY | OVERFLOW),
+        (true, DECIMAL, 0, 0, 0x9999, NEGATIVE),
+        (false, DECIMAL | MEMORY, 0x5a0f, 0x0f, 0x5a14, 0),
+        (true, DECIMAL | MEMORY, 0x5a00, 0x0f, 0x5a9a, NEGATIVE),
+        (
+            false,
+            DECIMAL | MEMORY,
+            0x5a79,
+            1,
+            0x5a80,
+            NEGATIVE | OVERFLOW,
+        ),
+        (
+            true,
+            DECIMAL | MEMORY | CARRY,
+            0x5a80,
+            1,
+            0x5a79,
+            CARRY | OVERFLOW,
+        ),
+    ] {
+        cpu.p = mode | INDEX;
+        cpu.a = a;
+        let op = if subtract { ops::sbc } else { ops::adc };
+        op(&mut cpu, b);
+        assert_eq!(
+            (cpu.a, cpu.p),
+            (expected, INDEX | (mode & !CARRY) | flags),
+            "a={a:x} b={b:x} mode={mode:x} subtract={subtract}"
+        );
+    }
+}
+
+#[test]
+fn transfers_and_comparisons_follow_destination_width_and_preserve_overflow() {
+    let (mut cpu, mut sys) = machine();
+    cpu.e = false;
+    cpu.p = MEMORY | OVERFLOW | DECIMAL;
+    cpu.a = 0x8000;
+    ops_implied::tax(&mut cpu, &mut sys);
+    assert_eq!(
+        (cpu.x, cpu.p),
+        (0x8000, MEMORY | OVERFLOW | DECIMAL | NEGATIVE)
+    );
+    ops::cmp_x(&mut cpu, 1);
+    assert_eq!(cpu.p, MEMORY | OVERFLOW | DECIMAL | CARRY);
+    ops::cmp_a(&mut cpu, 1);
+    assert_eq!(cpu.p, MEMORY | OVERFLOW | DECIMAL | NEGATIVE);
+    cpu.x = 0x1200;
+    ops_implied::txa(&mut cpu, &mut sys);
+    assert_eq!((cpu.a, cpu.p), (0x8000, MEMORY | OVERFLOW | DECIMAL | ZERO));
+    cpu.p = INDEX | OVERFLOW;
+    cpu.a = 0x8080;
+    ops_implied::tay(&mut cpu, &mut sys);
+    assert_eq!((cpu.y, cpu.p), (0x80, INDEX | OVERFLOW | NEGATIVE));
+    ops::cmp_y(&mut cpu, 0x80);
+    assert_eq!((cpu.y, cpu.p), (0x80, INDEX | OVERFLOW | ZERO | CARRY));
+    ops_implied::tya(&mut cpu, &mut sys);
+    assert_eq!((cpu.a, cpu.p), (0x80, INDEX | OVERFLOW | CARRY));
+}
+
+#[test]
 fn decimal_mode_adjusts_adc_and_sbc() {
     // SED; LDA #$45; CLC; ADC #$38 -> $83, no carry.
     let (cpu, _) = run(&[0xf8, 0x18, 0xa9, 0x45, 0x69, 0x38]);

@@ -485,12 +485,12 @@ impl Cpu {
             u16::from_le_bytes([code[3], code[4]])
         };
         self.set_carry(false);
-        ops_implied::to_a(self, if x { self.x } else { self.y });
+        ops::lda(self, if x { self.x } else { self.y });
         ops::adc(self, stride);
         if x {
-            ops_implied::to_x(self, self.a);
+            ops::ldx(self, self.a);
         } else {
-            ops_implied::to_y(self, self.a);
+            ops::ldy(self, self.a);
         }
         self.pc += length;
         sys.cpu_pc_base = u32::from(self.pb) << 16 | u32::from(self.pc);

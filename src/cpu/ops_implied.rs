@@ -103,38 +103,21 @@ pub(super) fn dec_a(cpu: &mut Cpu, sys: &mut System) {
     acc_step(cpu, sys, -1)
 }
 
-fn index_step(cpu: &mut Cpu, sys: &mut System, delta: i16, use_y: bool) {
-    sys.tick(6);
-    if !cpu.ix() {
-        let value = if use_y { cpu.y } else { cpu.x }.wrapping_add(delta as u16);
-        if use_y {
-            cpu.y = value;
-        } else {
-            cpu.x = value;
-        }
-        cpu.set_zn16(value);
-        return;
-    }
-    let value = (if use_y { cpu.y as u8 } else { cpu.x as u8 }).wrapping_add(delta as u8);
-    if use_y {
-        cpu.y = (cpu.y & 0xff00) | u16::from(value);
-    } else {
-        cpu.x = (cpu.x & 0xff00) | u16::from(value);
-    }
-    cpu.set_zn8(value);
-}
-
 pub(super) fn inx(cpu: &mut Cpu, sys: &mut System) {
-    index_step(cpu, sys, 1, false)
+    sys.tick(6);
+    ldx(cpu, cpu.x.wrapping_add(1));
 }
 pub(super) fn dex(cpu: &mut Cpu, sys: &mut System) {
-    index_step(cpu, sys, -1, false)
+    sys.tick(6);
+    ldx(cpu, cpu.x.wrapping_sub(1));
 }
 pub(super) fn iny(cpu: &mut Cpu, sys: &mut System) {
-    index_step(cpu, sys, 1, true)
+    sys.tick(6);
+    ldy(cpu, cpu.y.wrapping_add(1));
 }
 pub(super) fn dey(cpu: &mut Cpu, sys: &mut System) {
-    index_step(cpu, sys, -1, true)
+    sys.tick(6);
+    ldy(cpu, cpu.y.wrapping_sub(1));
 }
 
 /* Implied *****************************************************************/
@@ -157,65 +140,33 @@ fn transfer_low(cpu: &mut Cpu, value: u8) {
     cpu.set_zn8(value);
 }
 
-/// Copy `src` into A honouring the memory width.
-pub(super) fn to_a(cpu: &mut Cpu, src: u16) {
-    if cpu.m() {
-        transfer_low(cpu, src as u8)
-    } else {
-        cpu.a = src;
-        cpu.set_zn16(src)
-    }
-}
-
-/// Copy `src` into X honouring the index width.
-pub(super) fn to_x(cpu: &mut Cpu, src: u16) {
-    if cpu.ix() {
-        cpu.x = (cpu.x & 0xff00) | src & 0x00ff;
-        cpu.set_zn8(cpu.x as u8)
-    } else {
-        cpu.x = src;
-        cpu.set_zn16(src)
-    }
-}
-
-/// Copy `src` into Y honouring the index width.
-pub(super) fn to_y(cpu: &mut Cpu, src: u16) {
-    if cpu.ix() {
-        cpu.y = (cpu.y & 0xff00) | src & 0x00ff;
-        cpu.set_zn8(cpu.y as u8)
-    } else {
-        cpu.y = src;
-        cpu.set_zn16(src)
-    }
-}
-
 pub(super) fn tax(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_x(cpu, cpu.a)
+    ldx(cpu, cpu.a)
 }
 pub(super) fn tay(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_y(cpu, cpu.a)
+    ldy(cpu, cpu.a)
 }
 pub(super) fn txa(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_a(cpu, cpu.x)
+    lda(cpu, cpu.x)
 }
 pub(super) fn tya(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_a(cpu, cpu.y)
+    lda(cpu, cpu.y)
 }
 pub(super) fn tsx(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_x(cpu, cpu.sp)
+    ldx(cpu, cpu.sp)
 }
 pub(super) fn txy(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_y(cpu, cpu.x)
+    ldy(cpu, cpu.x)
 }
 pub(super) fn tyx(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
-    to_x(cpu, cpu.y)
+    ldx(cpu, cpu.y)
 }
 pub(super) fn tcd(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
@@ -465,7 +416,7 @@ pub(super) fn pld(cpu: &mut Cpu, sys: &mut System) {
 
 fn pull_index(cpu: &mut Cpu, sys: &mut System, into_y: bool) {
     sys.tick(12);
-    let apply = if into_y { to_y } else { to_x };
+    let apply = if into_y { ldy } else { ldx };
     if cpu.e || cpu.ix() {
         let v = if cpu.e {
             cpu.pull_byte_emu(sys)

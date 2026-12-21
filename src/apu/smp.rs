@@ -7,6 +7,8 @@
 //! processor runs ahead of its deadline by exactly as many cycles as the
 //! reference does.
 
+use retroflux_cpu::Word;
+
 use super::boot;
 use super::bus::SpcBus;
 
@@ -125,20 +127,6 @@ enum Modify {
 }
 
 #[derive(Clone, Copy)]
-enum ModifyReg {
-    IncA,
-    DecA,
-    IncX,
-    DecX,
-    IncY,
-    DecY,
-    AslA,
-    LsrA,
-    RolA,
-    RorA,
-}
-
-#[derive(Clone, Copy)]
 enum Bits {
     Set(u8),
     Clr(u8),
@@ -238,7 +226,9 @@ enum Op {
     SplitBit,
     AluWith(Alu, Target),
     Modify(Modify),
-    ModifyReg(ModifyReg),
+    ModifyA(Modify),
+    ModifyX(Modify),
+    ModifyY(Modify),
     BitUpdate(Bits),
     Move(Transfer),
     Flags(PswOp),
@@ -793,14 +783,14 @@ impl Spc700 {
         bus.sync_timers();
     }
 
-    fn set_nz(&mut self, value: u8) {
-        self.psw = (self.psw & !(N | Z)) | (value & N) | (u8::from(value == 0) * Z);
+    fn set_nz(&mut self, value: impl Word<Flag = bool>) {
+        self.psw = (self.psw & !(N | Z))
+            | (u8::from(value.high_bit()) * N)
+            | (u8::from(value.is_zero()) * Z);
     }
 
-    fn set_nz16(&mut self, value: u16) {
-        self.psw = (self.psw & !(N | Z))
-            | if value & 0x8000 != 0 { N } else { 0 }
-            | if value == 0 { Z } else { 0 };
+    fn carry(&self) -> bool {
+        self.psw & C != 0
     }
 
     fn set_c(&mut self, condition: bool) {
@@ -891,7 +881,7 @@ impl Spc700 {
             self.y = 0;
             self.rd = 0xfb;
         }
-        self.set_nz(0);
+        self.set_nz(0u8);
         #[cfg(feature = "profile")]
         {
             use crate::profile::{self, SpcFolded, SpcMovAbs, SpcMovDp, SpcRead, SpcTimer};
@@ -1048,40 +1038,27 @@ impl Spc700 {
         }
     }
 
-    fn adc(&mut self, left: u8, right: u8) -> u8 {
-        let sum = u16::from(left) + u16::from(right) + u16::from(self.psw & C);
-        let bits = sum as u8;
-        let half = if (left ^ right ^ bits) & 0x10 != 0 {
-            H
-        } else {
-            0
-        };
-        let overflow = (!(left ^ right) & (left ^ bits)) & 0x80 != 0;
-        self.psw = (self.psw & !(N | V | H | Z | C))
-            | (bits & N)
-            | (u8::from(bits == 0) * Z)
-            | (u8::from(overflow) * V)
-            | half
-            | (u8::from(sum > 0xff) * C);
-        bits
+    // For subtraction, adding !right + C gives both C and H in the SPC's
+    // no-borrow polarity. Word operations take H from bit 3 of the high byte.
+    fn add<W: Word<Flag = bool> + Copy>(
+        &mut self,
+        left: W,
+        right: W,
+        carry: bool,
+        half_mask: W::Bits,
+    ) -> W {
+        let sum = left.add_flags(right, carry, half_mask);
+        self.psw = (self.psw & !(V | H | C))
+            | (u8::from(sum.overflow) * V)
+            | (u8::from(sum.low_carry) * H)
+            | u8::from(sum.carry);
+        self.set_nz(sum.value);
+        sum.value
     }
 
-    fn sbc(&mut self, left: u8, right: u8) -> u8 {
-        let difference = i16::from(left) - i16::from(right) - i16::from(self.psw & C ^ 1);
-        let bits = difference as u8;
-        let half = if (left ^ right ^ bits) & 0x10 == 0 {
-            H
-        } else {
-            0
-        };
-        let overflow = ((left ^ right) & (left ^ bits)) & 0x80 != 0;
-        self.psw = (self.psw & !(N | V | H | Z | C))
-            | (bits & N)
-            | (u8::from(bits == 0) * Z)
-            | (u8::from(overflow) * V)
-            | half
-            | (u8::from(difference >= 0) * C);
-        bits
+    fn compare<W: Word<Flag = bool> + Copy + Ord>(&mut self, left: W, right: W) {
+        self.set_nz(left.wrapping_sub(right));
+        self.set_c(left >= right);
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1103,14 +1080,9 @@ impl Spc700 {
                 self.set_nz(value);
                 value
             }
-            Cmp => {
-                let difference = i16::from(left) - i16::from(right);
-                self.set_nz(difference as u8);
-                self.set_c(difference >= 0);
-                left
-            }
-            Adc => self.adc(left, right),
-            Sbc => self.sbc(left, right),
+            Cmp => return self.compare(left, right),
+            Adc => self.add(left, right, self.carry(), 0x0f),
+            Sbc => self.add(left, !right, self.carry(), 0x0f),
         };
         match target {
             Target::A => self.a = result,
@@ -1122,67 +1094,22 @@ impl Spc700 {
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn modify(&mut self, op: Modify, value: u8) -> u8 {
-        match op {
-            Modify::Inc => {
-                let next = value.wrapping_add(1);
-                self.set_nz(next);
-                next
+        let next = match op {
+            Modify::Inc => value.wrapping_add(1),
+            Modify::Dec => value.wrapping_sub(1),
+            Modify::Asl | Modify::Rol => {
+                let incoming = matches!(op, Modify::Rol) && self.carry();
+                self.set_c(value.high_bit());
+                value << 1 | u8::from(incoming)
             }
-            Modify::Dec => {
-                let next = value.wrapping_sub(1);
-                self.set_nz(next);
-                next
-            }
-            Modify::Asl => {
-                self.set_c(value & N != 0);
-                let next = value << 1;
-                self.set_nz(next);
-                next
-            }
-            Modify::Lsr => {
+            Modify::Lsr | Modify::Ror => {
+                let incoming = matches!(op, Modify::Ror) && self.carry();
                 self.set_c(value & 1 != 0);
-                let next = value >> 1;
-                self.set_nz(next);
-                next
+                value >> 1 | u8::from(incoming) << 7
             }
-            Modify::Rol => {
-                let carry = self.psw & C;
-                self.set_c(value & N != 0);
-                let next = value << 1 | carry;
-                self.set_nz(next);
-                next
-            }
-            Modify::Ror => {
-                let carry = (self.psw & C) << 7;
-                self.set_c(value & 1 != 0);
-                let next = carry | value >> 1;
-                self.set_nz(next);
-                next
-            }
-        }
-    }
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn modify_reg(&mut self, op: ModifyReg) {
-        let (register, modify) = match op {
-            ModifyReg::IncA => (Dest::A, Modify::Inc),
-            ModifyReg::DecA => (Dest::A, Modify::Dec),
-            ModifyReg::IncX => (Dest::X, Modify::Inc),
-            ModifyReg::DecX => (Dest::X, Modify::Dec),
-            ModifyReg::IncY => (Dest::Y, Modify::Inc),
-            ModifyReg::DecY => (Dest::Y, Modify::Dec),
-            ModifyReg::AslA => (Dest::A, Modify::Asl),
-            ModifyReg::LsrA => (Dest::A, Modify::Lsr),
-            ModifyReg::RolA => (Dest::A, Modify::Rol),
-            ModifyReg::RorA => (Dest::A, Modify::Ror),
         };
-        let value = match register {
-            Dest::A => self.a,
-            Dest::X => self.x,
-            _ => self.y,
-        };
-        let result = self.modify(modify, value);
-        self.store(register, result);
+        self.set_nz(next);
+        next
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1192,21 +1119,16 @@ impl Spc700 {
         match op {
             Set(bit) => self.rd |= 1 << bit,
             Clr(bit) => self.rd &= !(1 << bit),
-            Or1 => self.psw |= u8::from(set),
-            Or1Not => self.psw |= u8::from(!set),
-            And1 => self.psw &= !C | u8::from(set),
-            And1Not => self.psw &= !C | u8::from(!set),
-            Eor1 => self.psw ^= u8::from(set),
+            Or1 => self.set_c(self.carry() | set),
+            Or1Not => self.set_c(self.carry() | !set),
+            And1 => self.set_c(self.carry() & set),
+            And1Not => self.set_c(self.carry() & !set),
+            Eor1 => self.set_c(self.carry() ^ set),
             Not1 => self.rd = u16::from((self.rd as u8) ^ mask),
             Mov1C => self.set_c(set),
             Mov1Mem => {
-                let mut value = self.rd as u8;
-                if self.psw & C != 0 {
-                    value |= mask;
-                } else {
-                    value &= !mask;
-                }
-                self.rd = u16::from(value);
+                let bit = if self.carry() { mask } else { 0 };
+                self.rd = u16::from((self.rd as u8 & !mask) | bit);
             }
         }
     }
@@ -1252,33 +1174,33 @@ impl Spc700 {
         }
     }
 
+    fn decimal_adjust(&mut self, subtract: bool) {
+        // DAS corrects borrows (clear flags), DAA corrects carries. The
+        // high correction never changes the low digit, even on wraparound.
+        let flags = if subtract { !self.psw } else { self.psw };
+        let high = flags & C != 0 || self.a > 0x99;
+        let low = flags & H != 0 || self.a & 0x0f > 9;
+        let correction = u8::from(high) * 0x60 + u8::from(low) * 0x06;
+        self.a = if subtract {
+            self.a.wrapping_sub(correction)
+        } else {
+            self.a.wrapping_add(correction)
+        };
+        self.set_c(high != subtract);
+        self.set_nz(self.a);
+    }
+
     fn ya_op(&mut self, op: YaOp) {
         match op {
-            Addw => {
-                self.psw &= !C;
-                let low = self.adc(self.a, self.rd as u8);
-                let high = self.adc(self.y, (self.rd >> 8) as u8);
-                let result = u16::from(high) << 8 | u16::from(low);
-                self.set_nz16(result);
-                self.a = low;
-                self.y = high;
+            Addw | Subw => {
+                let result = if matches!(op, Addw) {
+                    self.add(self.ya(), self.rd, false, 0x0fff)
+                } else {
+                    self.add(self.ya(), !self.rd, true, 0x0fff)
+                };
+                [self.a, self.y] = result.to_le_bytes();
             }
-            Subw => {
-                self.psw |= C;
-                let low = self.sbc(self.a, self.rd as u8);
-                let high = self.sbc(self.y, (self.rd >> 8) as u8);
-                let result = u16::from(high) << 8 | u16::from(low);
-                self.set_nz16(result);
-                self.a = low;
-                self.y = high;
-            }
-            Cmpw => {
-                let difference = i32::from(self.ya()) - i32::from(self.rd);
-                self.psw = (self.psw & !(N | Z | C))
-                    | (if difference & 0x8000 != 0 { N } else { 0 })
-                    | (u16::from(difference as u16 == 0) as u8 * Z)
-                    | (u8::from(difference >= 0) * C);
-            }
+            Cmpw => self.compare(self.ya(), self.rd),
             Mul => {
                 let product = u16::from(self.y) * u16::from(self.a);
                 self.a = product as u8;
@@ -1308,30 +1230,8 @@ impl Spc700 {
                 self.a = self.a.rotate_left(4);
                 self.set_nz(self.a);
             }
-            Daa => {
-                let mut value = self.a;
-                if self.psw & C != 0 || value > 0x99 {
-                    value = value.wrapping_add(0x60);
-                    self.psw |= C;
-                }
-                if self.psw & H != 0 || value & 15 > 0x09 {
-                    value = value.wrapping_add(0x06);
-                }
-                self.a = value;
-                self.set_nz(value);
-            }
-            Das => {
-                let mut value = self.a;
-                if self.psw & C == 0 || value > 0x99 {
-                    value = value.wrapping_sub(0x60);
-                    self.psw &= !C;
-                }
-                if self.psw & H == 0 || value & 15 > 0x09 {
-                    value = value.wrapping_sub(0x06);
-                }
-                self.a = value;
-                self.set_nz(value);
-            }
+            Daa => self.decimal_adjust(false),
+            Das => self.decimal_adjust(true),
         }
     }
 
@@ -1452,15 +1352,17 @@ impl Spc700 {
                 let value = self.modify(op, self.rd as u8);
                 self.rd = u16::from(value);
             }
-            ModifyReg(op) => self.modify_reg(op),
+            ModifyA(op) => self.a = self.modify(op, self.a),
+            ModifyX(op) => self.x = self.modify(op, self.x),
+            ModifyY(op) => self.y = self.modify(op, self.y),
             BitUpdate(op) => self.bits(op),
             Move(op) => self.transfer(op),
             Flags(op) => self.psw_op(op),
             Ya(op) => self.ya_op(op),
             RdStep(delta) => self.rd = self.rd.wrapping_add(delta as i16 as u16),
             WrDec => self.wr = self.wr.wrapping_sub(1),
-            Nz16 => self.set_nz16(self.ya()),
-            NzRd => self.set_nz16(self.rd),
+            Nz16 => self.set_nz(self.ya()),
+            NzRd => self.set_nz(self.rd),
             YDec => self.y = self.y.wrapping_sub(1),
             RdOrA => self.rd |= u16::from(self.a),
             RdAndNotA => self.rd &= u16::from(!self.a),
@@ -1599,8 +1501,8 @@ const fn decode(opcode: u8) -> Program {
             Write(Direct, Src::RdH),
         ]],
         AslDpX(0x1b) => rmw_dp_x!(Modify::Asl),
-        AslA(0x1c) => unary!(ModifyReg(ModifyReg::AslA)),
-        DecX(0x1d) => unary!(ModifyReg(ModifyReg::DecX)),
+        AslA(0x1c) => unary!(ModifyA(Modify::Asl)),
+        DecX(0x1d) => unary!(ModifyX(Modify::Dec)),
         CmpXAbs(0x1e) => program![[
             Fetch(AddrL),
             Fetch(AddrH),
@@ -1634,8 +1536,8 @@ const fn decode(opcode: u8) -> Program {
             Write(Direct, Src::RdH),
         ]],
         RolDpX(0x3b) => rmw_dp_x!(Modify::Rol),
-        RolA(0x3c) => unary!(ModifyReg(ModifyReg::RolA)),
-        IncX(0x3d) => unary!(ModifyReg(ModifyReg::IncX)),
+        RolA(0x3c) => unary!(ModifyA(Modify::Rol)),
+        IncX(0x3d) => unary!(ModifyX(Modify::Inc)),
         CmpXDp(0x3e) => program![[Fetch(Dp), Read(Direct, Rd), AluWith(Cmp, Target::X)]],
         Call(0x3f) => program![[
             Fetch(AddrL),
@@ -1668,7 +1570,7 @@ const fn decode(opcode: u8) -> Program {
         Bvc(0x50) => branch!(NotOverflow),
         Cmpw(0x5a) => program![[Fetch(Dp), Read(Direct, Rd), Read(Direct1, RdH), Ya(Cmpw)]],
         LsrDpX(0x5b) => rmw_dp_x!(Modify::Lsr),
-        LsrA(0x5c) => unary!(ModifyReg(ModifyReg::LsrA)),
+        LsrA(0x5c) => unary!(ModifyA(Modify::Lsr)),
         MovXA(0x5d) => unary!(Move(XA)),
         CmpYAbs(0x5e) => program![[
             Fetch(AddrL),
@@ -1700,7 +1602,7 @@ const fn decode(opcode: u8) -> Program {
             Ya(Addw),
         ]],
         RorDpX(0x7b) => rmw_dp_x!(Modify::Ror),
-        RorA(0x7c) => unary!(ModifyReg(ModifyReg::RorA)),
+        RorA(0x7c) => unary!(ModifyA(Modify::Ror)),
         MovAX(0x7d) => unary!(Move(AX)),
         CmpYDp(0x7e) => program![[Fetch(Dp)], [Read(Direct, Rd), AluWith(Cmp, Target::Y)]],
         Reti(0x7f) => program![[Pop(Psw), Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]],
@@ -1724,7 +1626,7 @@ const fn decode(opcode: u8) -> Program {
             Ya(Subw),
         ]],
         DecDpX(0x9b) => rmw_dp_x!(Modify::Dec),
-        DecA(0x9c) => unary!(ModifyReg(ModifyReg::DecA)),
+        DecA(0x9c) => unary!(ModifyA(Modify::Dec)),
         MovXSp(0x9d) => unary!(Move(XSp)),
         Div(0x9e) => program![[Io(11), Ya(Div)]],
         Xcn(0x9f) => program![[Io(4), Ya(Xcn)]],
@@ -1745,7 +1647,7 @@ const fn decode(opcode: u8) -> Program {
             [Read(DirectSp1, Y), Nz16],
         ],
         IncDpX(0xbb) => rmw_dp_x!(Modify::Inc),
-        IncA(0xbc) => unary!(ModifyReg(ModifyReg::IncA)),
+        IncA(0xbc) => unary!(ModifyA(Modify::Inc)),
         MovSpX(0xbd) => unary!(Move(SpX)),
         Das(0xbe) => program![[Io(2), Ya(Das)]],
         MovAPostInc(0xbf) => program![[Io(1)], [Read(AtXPostInc, A), Io(1)]],
@@ -1792,7 +1694,7 @@ const fn decode(opcode: u8) -> Program {
             [Write(Direct1, Src::Y)],
         ],
         MovDpXY(0xdb) => store_dp_index!(Src::Y, DirectX),
-        DecY(0xdc) => unary!(ModifyReg(ModifyReg::DecY)),
+        DecY(0xdc) => unary!(ModifyY(Modify::Dec)),
         MovAY(0xdd) => unary!(Move(AY)),
         CbneX(0xde) => program![[
             Fetch(Dp),
@@ -1847,7 +1749,7 @@ const fn decode(opcode: u8) -> Program {
             [Write(Direct, Src::Rd)],
         ],
         MovYDpX(0xfb) => load_dp_index!(Y, DirectSpX),
-        IncY(0xfc) => unary!(ModifyReg(ModifyReg::IncY)),
+        IncY(0xfc) => unary!(ModifyY(Modify::Inc)),
         MovYA(0xfd) => unary!(Move(YA)),
         DbnzY(0xfe) => program![[Fetch(Rd), Io(1), YDec, Io(1), Branch(YNonZero)]],
         Stop(0xff) => program![[Io(2), Goto(PcDec)]],
