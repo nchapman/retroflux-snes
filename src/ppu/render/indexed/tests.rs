@@ -43,6 +43,12 @@ fn indexed_windows_match_scalar_colour_math() {
     ppu.tm = 1;
     ppu.bg[0].sc_base = 0x400;
     ppu.vram[..16].fill(0xaa); // Alternate BG1 colour 3 and backdrop.
+    // A different subscreen pattern supplies operands to both BG1 and
+    // backdrop dots, with gaps on both. Window edges split those groups.
+    ppu.bg[1].sc_base = 0x400;
+    ppu.bg[1].name_base = 0x2000;
+    ppu.vram[0x4000..0x4010].fill(0xcc);
+    ppu.cgdata[35] = 0x3e5a;
     ppu.cgdata[0] = 0x4a31;
     ppu.cgdata[3] = 0x27bc;
     for fixed in [[0, 0, 0], [11, 7, 19]] {
@@ -51,7 +57,7 @@ fn indexed_windows_match_scalar_colour_math() {
         ppu.window1_left = 17;
         ppu.window1_right = 94;
 
-        for (source, ts) in [(0, 0), (2, 0), (2, 1), (2, 0x10)] {
+        for (source, ts) in [(0, 0), (2, 0), (2, 1), (2, 2), (2, 0x10)] {
             ppu.ts = ts;
             for brightness in [9, 15] {
                 ppu.brightness = brightness;
@@ -93,8 +99,12 @@ fn indexed_windows_match_scalar_colour_math() {
                             } else {
                                 r.colors.screen[if bg { 3 } else { 0 }]
                             };
-                            let other = (source != 0 && ts != 0 && r.sub_z[x] & 0x20 != 0)
-                                .then_some(r.sub_screen[x]);
+                            let other = match ts {
+                                1 if bg => Some(r.colors.screen[3]),
+                                2 if x % 4 < 2 => Some(r.colors.screen[35]),
+                                0x10 if r.sub_z[x] & 0x20 != 0 => Some(r.sub_screen[x]),
+                                _ => None,
+                            };
                             assert_eq!(
                                 ppu.screen[x],
                                 pass.combine(effect, main, other),

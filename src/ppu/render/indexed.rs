@@ -3,6 +3,7 @@
 //! only suppress writes, so the backdrop regions suffice to recover the
 //! colour and math settings of each winning pixel.
 
+use super::color::{color_add, color_sub};
 use super::{BLACK, COLOUR_WINDOW, Ctx, DO_MATH, DRAW_COLORS, Effect, Pass, WIDTH, tile::MATH};
 
 pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
@@ -25,7 +26,10 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
         // selects between the two, avoiding per-pixel arithmetic and branches.
         let mut fixed = [0; 512];
         let sprites_only = uses_sub && ctx.frame.ts & 0x1f == 0x10;
-        if (!uses_sub || sprites_only) && effect != Effect::None {
+        // Adding or subtracting black preserves every canonical palette colour.
+        // Avoid rebuilding a second palette on each short CGRAM flush.
+        let identity = pass.fixed_colour == 0 && matches!(effect, Effect::Add | Effect::Sub);
+        if (!uses_sub || sprites_only) && effect != Effect::None && !identity {
             fixed[..256].copy_from_slice(palette);
             for (dst, &src) in fixed[256..].iter_mut().zip(palette) {
                 *dst = pass.combine(effect, src, None);
@@ -36,17 +40,29 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
         }
         for y in ctx.start_y..=ctx.end_y {
             let span = y * WIDTH + left..y * WIDTH + right;
+            let fixed_only = effect != Effect::None
+                && (!uses_sub
+                    || (sprites_only && pass.sub_z[span.clone()].iter().all(|&z| z == 0)));
             #[cfg(feature = "profile")]
-            demand.observe(pass, span.clone(), effect, backdrop_math);
-            if effect == Effect::None {
-                for (out, &pixel) in pass.s[span.clone()].iter_mut().zip(&indices[span]) {
-                    *out = palette[usize::from(pixel)];
+            demand.observe(pass, span.clone(), effect, backdrop_math, fixed_only);
+            if effect == Effect::None || identity {
+                // Resolve the palette separately so the remaining blend can
+                // operate on contiguous pixels without any gather loads.
+                let out = &mut pass.s[span.clone()];
+                for (dst, &index) in out.iter_mut().zip(&indices[span.clone()]) {
+                    *dst = palette[usize::from(index)];
                 }
-            } else if !uses_sub
-                || (sprites_only && pass.sub_z[span.clone()].iter().all(|&z| z == 0))
-            {
-                #[cfg(feature = "profile")]
-                crate::profile::add(crate::profile::Fixed, span.len() as u64);
+                if identity && !fixed_only {
+                    let depth = &pass.db[span.clone()];
+                    let sub = &pass.sub[span.clone()];
+                    let sub_z = &pass.sub_z[span];
+                    if effect == Effect::Add {
+                        blend_black(out, depth, sub_z, sub, backdrop_math, color_add);
+                    } else {
+                        blend_black(out, depth, sub_z, sub, backdrop_math, color_sub);
+                    }
+                }
+            } else if fixed_only {
                 // No sprite supplied an operand anywhere in this span.
                 for ((out, &pixel), &z) in pass.s[span.clone()]
                     .iter_mut()
@@ -56,46 +72,17 @@ pub(super) fn resolve(pass: &mut Pass<'_>, ctx: &Ctx<'_>, indices: &[u8]) {
                     *out = fixed[usize::from(pixel) | (usize::from(z & MATH) << 2)];
                 }
             } else {
-                #[cfg(feature = "profile")]
-                {
-                    use crate::profile::{self, Blend, Half, Other};
-                    profile::add(Blend, span.len() as u64);
-                    if pass.fixed_colour == 0 {
-                        profile::add(profile::BlackFixed, span.len() as u64);
-                    }
-                    for chunk in pass.sub_z[span.clone()].as_chunks::<8>().0 {
-                        if chunk.iter().all(|z| z & 0x20 == 0) {
-                            profile::add(profile::Empty, 1);
-                        }
-                    }
-                    if matches!(
-                        effect,
-                        Effect::AddHalfSub | Effect::SubHalfSub | Effect::AddCapHalfSub
-                    ) {
-                        profile::add(Half, span.len() as u64);
-                    }
-                    profile::add(
-                        Other,
-                        pass.sub_z[span.clone()]
-                            .iter()
-                            .filter(|&&z| z & 0x20 != 0)
-                            .count() as u64,
-                    );
-                }
-                let black_fixed = pass.fixed_colour == 0;
                 macro_rules! blend {
-                    ($effect:expr, $skip:expr) => {
-                        blend_span(pass, indices, palette, span, backdrop_math, $effect, $skip)
+                    ($effect:expr) => {
+                        blend_span(pass, indices, palette, span, backdrop_math, $effect)
                     };
                 }
                 match effect {
-                    Effect::Add if black_fixed => blend!(Effect::Add, true),
-                    Effect::Sub if black_fixed => blend!(Effect::Sub, true),
-                    Effect::Add => blend!(Effect::Add, false),
-                    Effect::Sub => blend!(Effect::Sub, false),
-                    Effect::AddHalfSub => blend!(Effect::AddHalfSub, false),
-                    Effect::SubHalfSub => blend!(Effect::SubHalfSub, false),
-                    _ => blend!(effect, false),
+                    Effect::Add => blend!(Effect::Add),
+                    Effect::Sub => blend!(Effect::Sub),
+                    Effect::AddHalfSub => blend!(Effect::AddHalfSub),
+                    Effect::SubHalfSub => blend!(Effect::SubHalfSub),
+                    _ => blend!(effect),
                 }
             }
         }
@@ -129,8 +116,33 @@ impl Demand {
         span: std::ops::Range<usize>,
         effect: Effect,
         backdrop_math: bool,
+        fixed_only: bool,
     ) {
         use crate::profile::{self, Active, Indexed, SubUnused, SubUsed};
+        if fixed_only {
+            profile::add(profile::Fixed, span.len() as u64);
+        } else if effect != Effect::None {
+            let depths = &pass.sub_z[span.clone()];
+            profile::add(profile::Blend, depths.len() as u64);
+            if pass.fixed_colour == 0 {
+                profile::add(profile::BlackFixed, depths.len() as u64);
+            }
+            for chunk in depths.as_chunks::<8>().0 {
+                if chunk.iter().all(|z| z & 0x20 == 0) {
+                    profile::add(profile::Empty, 1);
+                }
+            }
+            if matches!(
+                effect,
+                Effect::AddHalfSub | Effect::SubHalfSub | Effect::AddCapHalfSub
+            ) {
+                profile::add(profile::Half, depths.len() as u64);
+            }
+            profile::add(
+                profile::Other,
+                depths.iter().filter(|&&z| z & 0x20 != 0).count() as u64,
+            );
+        }
         profile::add(Indexed, span.len() as u64);
         let (mut active, mut supplied, mut used) = (0, 0, 0);
         for pos in span {
@@ -174,7 +186,6 @@ fn blend_span(
     span: std::ops::Range<usize>,
     backdrop_math: bool,
     effect: Effect,
-    skip_black: bool,
 ) {
     assert!(span.end <= pass.s.len() && span.end <= pass.db.len());
     assert!(
@@ -182,17 +193,35 @@ fn blend_span(
     );
     for pos in span {
         let pixel = palette[usize::from(indices[pos])];
-        // Full add/subtract with a black fallback is identity
-        // for canonical palette colours. Inactive pixels also need
-        // no subscreen colour lookup or arithmetic.
+        // Inactive pixels need no subscreen colour lookup or arithmetic.
         let z = pass.db[pos];
         let active = (z & MATH != 0) | ((z == 0) & backdrop_math);
-        if !active | (skip_black && pass.sub_z[pos] & 0x20 == 0) {
+        if !active {
             pass.s[pos] = pixel;
             continue;
         }
         let other = (pass.sub_z[pos] & 0x20 != 0).then_some(pass.sub[pos]);
         pass.s[pos] = pass.combine(effect, pixel, other);
+    }
+}
+
+// Keep the slices independent for vectorization. Inactive dots and missing
+// operands both select black, the identity for full-strength add/subtract.
+#[inline(never)]
+fn blend_black(
+    out: &mut [u16],
+    depth: &[u8],
+    sub_z: &[u8],
+    sub: &[u16],
+    backdrop: bool,
+    combine: impl Fn(u16, u16) -> u16,
+) {
+    assert!(out.len() == depth.len() && depth.len() == sub_z.len() && depth.len() == sub.len());
+    for i in 0..out.len() {
+        let z = depth[i];
+        let active = (z & MATH != 0) | ((z == 0) & backdrop);
+        let mask = 0u16.wrapping_sub(u16::from(active & (sub_z[i] & 0x20 != 0)));
+        out[i] = combine(out[i], sub[i] & mask);
     }
 }
 

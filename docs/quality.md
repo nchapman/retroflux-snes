@@ -305,9 +305,10 @@ the first data byte's mapping, not the branch destination. Unknown bodies
 contribute to both `other` buckets; known patterns can also read other
 memory. No loop bytes, addresses or per-program identifiers are exported.
 
-- CPU: one direct-page or absolute load or compare (A/X/Y), long LDA or CMP, or
-  LDA followed by immediate CMP of the current accumulator width
-  (`threshold`). Recognize bodies within one mapped fetch block. Respect
+- CPU: one direct-page or absolute load or compare (A/X/Y), long LDA or CMP,
+  `SEP #$20` followed by absolute LDA (`load`), or LDA followed by immediate
+  CMP of the current accumulator width (`threshold`). Recognize bodies within
+  one mapped fetch block. Respect
   direct page, data bank and mirrors, including APU communication ports
   and display/joypad status (`hvbjoy`).
 - SPC700: one direct-page or absolute MOV into A/X/Y, or CMP of A/X/Y
@@ -346,7 +347,9 @@ FRAME --frames 240 --sample --repeat 12`. Sample counts vary by host.
   leaf samples. Roughly 3,374 direct loads and 1,684 immediate compares per
   frame prompted a separate check of taken back edges across the route.
   Only batch complete, stable WRAM polls before the next deadline. The
-  WRAM shortcut must reject I/O. The separate I/O paths above also leave
+  WRAM shortcut must reject I/O. For `SEP #$20; LDA abs; BPL/BMI`, folding
+  starts only once the accumulator is already narrow, and charges the full
+  SEP cost on every iteration. The separate I/O paths above also leave
   the iteration that reaches an event to the interpreter.
 
 Recheck the **whole** route with `mise run profile:compare -- --base 5c738c3

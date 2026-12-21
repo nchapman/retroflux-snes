@@ -392,7 +392,7 @@ impl Cpu {
         let long = |lo, hi, bank| u32::from_le_bytes([lo, hi, bank, 0]);
         let (pattern, address) = match *body {
             [0xa4..=0xa6, d] => (CpuLoad, direct(d)),
-            [0xac..=0xae, lo, hi] => (CpuLoad, absolute(lo, hi)),
+            [0xac..=0xae, lo, hi] | [0xe2, MEMORY, 0xad, lo, hi] => (CpuLoad, absolute(lo, hi)),
             [0xaf, lo, hi, bank] => (CpuLoad, long(lo, hi, bank)),
             [0xc5 | 0xe4 | 0xc4, d] => (CpuCompare, direct(d)),
             [0xcd | 0xec | 0xcc, lo, hi] => (CpuCompare, absolute(lo, hi)),

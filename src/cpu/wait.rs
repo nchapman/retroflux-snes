@@ -2,7 +2,7 @@
 //! a scheduler or interrupt boundary to the normal interpreter. Tracing
 //! always executes every instruction and bus access.
 
-use super::{Cpu, ops};
+use super::{Cpu, MEMORY, ops};
 use crate::system::{PcWindow, System, Target};
 
 impl Cpu {
@@ -94,6 +94,8 @@ impl Cpu {
             (Some(limit), 0xb0) => value >= limit,
             (Some(limit), 0xf0) => value == limit,
             (Some(limit), 0xd0) => value != limit,
+            (None, 0x10) if code[0] == 0xe2 => value < 0x80,
+            (None, 0x30) if code[0] == 0xe2 => value >= 0x80,
             (None, 0xf0) => zero,
             (None, 0xd0) => !zero,
             _ => false,
@@ -154,6 +156,15 @@ impl Cpu {
                     direct_penalty,
                 )
             }
+            // SEP #M; LDA abs; BPL/BMI. After the first iteration M is
+            // already set. Repeating SEP costs one internal cycle but
+            // changes no state, and LDA overwrites its operand latch.
+            [0xe2, MEMORY, 0xad, lo, hi, branch @ (0x10 | 0x30), 0xf9, ..] if self.m() => (
+                u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi])),
+                7,
+                branch,
+                6,
+            ),
             [0xad | 0xcd, lo, hi, branch, 0xfb, ..] => (
                 u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi])),
                 5,
@@ -299,6 +310,9 @@ fn profile_wait(opcode: u8, threshold: bool, branch: u8, bytes: i32, iterations:
     profile::add(pattern, loops);
     profile::add(CpuWram, loops);
     profile::add(CpuFolded, loops);
+    if opcode == 0xe2 {
+        profile::cpu_opcode(0xad, loops);
+    }
     profile::cpu_opcode(opcode, loops);
     profile::cpu_opcode(branch, loops);
     profile::add(DataRead, loops * bytes as u64);

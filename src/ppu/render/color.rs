@@ -8,12 +8,6 @@
 const RGB_LOW_BITS: u16 = 0x0800 | 0x0020 | 0x0001;
 /// High bit of each 5-bit channel in RGB565, times two.
 const RGB_HI_BITS_X2: i32 = 0x10820;
-/// Red and blue channel mask (five bits each).
-const RB_MASK: u16 = 0x1f << 11 | 0x1f;
-/// Green channel mask (five bits, without the mirrored low bit).
-const G_MASK: u16 = 0x1f << 6;
-/// Full green channel mask including the mirrored low bit.
-const SECOND_COLOR_MASK: u16 = 0x07e0;
 
 /// Colour operation selected by `$2131`/`$2130` for a layer that has
 /// colour math enabled.
@@ -218,14 +212,12 @@ impl Colors {
     }
 }
 
-/// Per-channel saturating add with joint saturation.
+/// Keep the channels in 16-bit lanes so spans can blend eight pixels at once.
 pub(crate) fn color_add(c1: u16, c2: u16) -> u16 {
-    let rb = u32::from(c1 & RB_MASK) + u32::from(c2 & RB_MASK);
-    let rb_carry = rb & (0x20 << 11 | 0x20);
-    let g = u32::from(c1 & G_MASK) + u32::from(c2 & G_MASK);
-    let saturate = (((g & (0x20 << 6)) | rb_carry) >> 5) * 0x1f;
-    let raw = ((rb & u32::from(RB_MASK)) | (g & u32::from(G_MASK)) | saturate) as u16;
-    raw | (raw & 0x0400) >> 5
+    let r = ((c1 >> 11) + (c2 >> 11)).min(31);
+    let g = ((c1 >> 6 & 31) + (c2 >> 6 & 31)).min(31);
+    let b = ((c1 & 31) + (c2 & 31)).min(31);
+    r << 11 | g << 6 | (g & 16) << 1 | b
 }
 
 /// [`color_add`] with each channel clamped to the scaled maximum.
@@ -246,15 +238,12 @@ pub(crate) fn color_add_half(c1: u16, c2: u16) -> u16 {
     (halved as u16).wrapping_add(c1 & c2 & RGB_LOW_BITS)
 }
 
-/// Borrow-guarded per-channel subtract with joint saturation.
+/// Subtraction includes the mirrored low green bit before restoring the mirror.
 pub(crate) fn color_sub(c1: u16, c2: u16) -> u16 {
-    let rb = (i32::from(c1 & RB_MASK) | 0x20 << 11 | 0x20) - i32::from(c2 & RB_MASK);
-    let rb_carry = rb & (0x20 << 11 | 0x20);
-    let g = (i32::from(c1 & SECOND_COLOR_MASK) | 0x20 << 6) - i32::from(c2 & SECOND_COLOR_MASK);
-    let saturate = (((g & (0x20 << 6)) | rb_carry) >> 5) * 0x1f;
-    let raw = ((rb & i32::from(RB_MASK)) | (g & i32::from(SECOND_COLOR_MASK))) & saturate;
-    let raw = raw as u16;
-    raw | (raw & 0x0400) >> 5
+    let r = (c1 & 0xf800).saturating_sub(c2 & 0xf800);
+    let g = (c1 & 0x07e0).saturating_sub(c2 & 0x07e0) & 0x07c0;
+    let b = (c1 & 31).saturating_sub(c2 & 31);
+    r | g | (g & 0x0400) >> 5 | b
 }
 
 /// Half of `c1 - c2`, saturating at zero per channel.
@@ -266,7 +255,25 @@ pub(crate) fn color_sub_half(c1: u16, c2: u16, zero: &[u16; 0x1_0000]) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::color_add_half;
+    use super::{build_pixel, color_add, color_add_half, color_sub};
+
+    #[test]
+    fn full_strength_math_clamps_channels_and_rebuilds_the_green_mirror() {
+        for a in 0..=31u8 {
+            for b in 0..=31u8 {
+                let main = build_pixel(31 - a, a, b);
+                let other = build_pixel(31 - b, b, a);
+                let sum = (a + b).min(31);
+                assert_eq!(
+                    color_add(main, other),
+                    build_pixel((62 - a - b).min(31), sum, sum)
+                );
+                let ab = a.saturating_sub(b);
+                let ba = b.saturating_sub(a);
+                assert_eq!(color_sub(main, other), build_pixel(ba, ab, ba), "{a} - {b}");
+            }
+        }
+    }
 
     #[test]
     fn full_brightness_matches_scalar_conversion_for_every_cgram_colour() {

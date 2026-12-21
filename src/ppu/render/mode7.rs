@@ -5,8 +5,8 @@
 //! in the odd bytes.
 
 use super::bg::{Ctx, Region};
-use super::tile::{Pass, Style, WIDTH};
-use super::{LineData, Math};
+use super::tile::{MATH, Pass, Style, WIDTH};
+use super::{Effect, LineData, Math};
 
 /// Pixels per mode 7 tile (8 by 8, two bytes per pixel in VRAM).
 const TILE: i32 = 64;
@@ -90,28 +90,21 @@ struct Plane<'a> {
 }
 
 impl Plane<'_> {
-    /// Byte of the plane at a scaled position, `None` where nothing
-    /// is drawn.
-    fn sample(&self, x: i32, y: i32) -> Option<u8> {
-        if self.repeat == 0 {
-            return Some(self.texel(x & 0x3ff, y & 0x3ff));
-        }
-        if ((x | y) & !0x3ff) == 0 {
-            return Some(self.texel(x, y));
-        }
-        if self.repeat == 3 {
-            let index = (((y & 7) << 3) + (x & 7)) * 2 + 1;
-            return Some(self.vram[index as usize]);
-        }
-        None
-    }
-
-    /// Graphics byte of tile pixel (`x`, `y`).
-    fn texel(&self, x: i32, y: i32) -> u8 {
-        let map = (((y & !7) << 4) + (x >> 3)) as usize;
-        let tile = usize::from(self.vram[map * 2]);
-        let gfx = tile * TILE as usize + ((y & 7) << 3) as usize + (x & 7) as usize;
-        self.vram[gfx * 2 + 1]
+    /// Outside the plane, wrap the map coordinates, return a transparent
+    /// pixel, or skip the map and use tile zero. Both layers skip byte 0.
+    #[inline(always)]
+    fn sample(&self, x: i32, y: i32) -> u8 {
+        let tile = if self.repeat != 0 && (x | y) & !0x3ff != 0 {
+            if self.repeat != 3 {
+                return 0;
+            }
+            0
+        } else {
+            let map = ((y & 0x3f8) << 4) | ((x >> 3) & 0x7f);
+            i32::from(self.vram[(map * 2) as usize])
+        };
+        let gfx = tile * TILE + ((y & 7) << 3) + (x & 7);
+        self.vram[(gfx * 2 + 1) as usize]
     }
 }
 
@@ -188,24 +181,55 @@ fn draw_lines(
         vram: frame.vram,
         repeat: frame.mode7_repeat,
     };
+    // Both the map and the graphics fit in the first 32 KiB. Check
+    // the slice once rather than checking both lookups per pixel.
+    assert!(plane.vram.len() >= 0x8000);
     let (hflip, vflip) = (frame.mode7_hflip, frame.mode7_vflip);
     let startx = source_x(region.left, hflip);
+    // Indexed Mode 7 has no palette base and tests and stores the same
+    // priority. Only the winner supplies the deferred math flag.
+    let tag = if region.effect == Effect::None {
+        0
+    } else {
+        MATH
+    };
+    let (low, high, mask) = if extbg {
+        (styles.low.z1, styles.high.z1, 0x7f)
+    } else {
+        (styles.full.z1, styles.full.z1, 0xff)
+    };
     for y in ctx.start_y..=ctx.end_y {
         let line = &frame.lines[y];
         let t = Transform::new(line, y, startx, vflip);
         let (step_a, step_c) = steps(line, hflip);
-        let mut aa = t.aa;
-        let mut cc = t.cc;
+        let mut sx = t.aa + t.bb;
+        let mut sy = t.cc + t.dd;
         let row = y * WIDTH;
-        for x in region.left..region.right {
-            if let Some(byte) = plane.sample((aa + t.bb) >> 8, (cc + t.dd) >> 8) {
-                let (style, pixel) = styles.for_pixel(extbg, byte);
-                if pixel != 0 {
-                    pass.put(row + x, pixel, style);
+        if let Some(indices) = &mut pass.indices {
+            let span = row + region.left..row + region.right;
+            let depth = &mut pass.db[span.clone()];
+            let indices = &mut indices[span];
+            for (index, z) in indices.iter_mut().zip(depth) {
+                let byte = plane.sample(sx >> 8, sy >> 8);
+                let pixel = byte & mask;
+                let priority = if byte & 0x80 == 0 { low } else { high };
+                if pixel != 0 && priority > (*z & !MATH) {
+                    *index = pixel;
+                    *z = priority | tag;
                 }
+                sx += step_a;
+                sy += step_c;
             }
-            aa += step_a;
-            cc += step_c;
+            continue;
+        }
+        for x in region.left..region.right {
+            let byte = plane.sample(sx >> 8, sy >> 8);
+            let (style, pixel) = styles.for_pixel(extbg, byte);
+            if pixel != 0 {
+                pass.put(row + x, pixel, style);
+            }
+            sx += step_a;
+            sy += step_c;
         }
     }
 }
@@ -245,13 +269,12 @@ fn draw_mosaic(
         let mut aa = t.aa;
         let mut cc = t.cc;
         for x in (left..region.right).step_by(mosaic) {
-            if let Some(byte) = plane.sample((aa + t.bb) >> 8, (cc + t.dd) >> 8) {
-                let (style, pixel) = styles.for_pixel(extbg, byte);
-                if pixel != 0 {
-                    for h in skip..step_y {
-                        for w in x.max(region.left)..(x + mosaic).min(region.right) {
-                            pass.put(offset + w + h * WIDTH, pixel, style);
-                        }
+            let byte = plane.sample((aa + t.bb) >> 8, (cc + t.dd) >> 8);
+            let (style, pixel) = styles.for_pixel(extbg, byte);
+            if pixel != 0 {
+                for h in skip..step_y {
+                    for w in x.max(region.left)..(x + mosaic).min(region.right) {
+                        pass.put(offset + w + h * WIDTH, pixel, style);
                     }
                 }
             }
@@ -259,5 +282,37 @@ fn draw_mosaic(
             cc += step_c * mosaic as i32;
         }
         skip = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ppu::Ppu;
+
+    #[test]
+    fn indexed_math_follows_the_winning_plane() {
+        let mut ppu = Ppu::new(false);
+        ppu.forced_blanking = false;
+        ppu.brightness = 15;
+        ppu.bg_mode = 7;
+        ppu.mode7.matrix = [256, 0, 0, 256];
+        ppu.tm = 3;
+        ppu.setini = 0x40;
+        ppu.fixed_colour = [4, 0, 0];
+        ppu.cgdata[1] = 1;
+        ppu.cgdata[0x81] = 2;
+        ppu.cgdata[0x80] = 3;
+        // BG1 wins against low EXTBG and transparent high EXTBG. Only
+        // the second pixel gets replaced by an opaque high EXTBG pixel.
+        for (x, byte) in [1, 0x81, 0x80, 0].into_iter().enumerate() {
+            ppu.vram[17 + x * 2] = byte;
+        }
+        for (math, reds) in [(1, [5, 1, 7, 0]), (2, [1, 5, 3, 0])] {
+            ppu.cgadsub = math;
+            ppu.start_frame();
+            ppu.render_line(0);
+            ppu.flush();
+            assert_eq!(ppu.screen[..4], reds.map(|red| red << 11));
+        }
     }
 }

@@ -1385,6 +1385,57 @@ fn threshold_wait_resamples_and_leaves_the_immediate_on_the_bus() {
 }
 
 #[test]
+fn byte_sign_polls_match_single_steps_across_width_changes_and_deadlines() {
+    for (branch, value) in [(0x10, 0), (0x30, 0x80)] {
+        let code = [0xe2, MEMORY, 0xad, 0x35, 0x01, branch, 0xf9];
+        for pc in [0x80fa, 0x80_8100, 0x8ffa] {
+            check_batch(
+                pc,
+                &code,
+                |cpu, sys| {
+                    if pc > 0xffff {
+                        cpu.e = false;
+                        cpu.p &= !(MEMORY | INDEX);
+                        cpu.x = 0x4321;
+                        cpu.db = 0x7e;
+                    }
+                    sys.wram[0x135] = value;
+                    sys.clock.nmi_pending = true;
+                    sys.clock.nmi_trigger_pos = sys.clock.cycles + 990;
+                },
+                &[246, 301, 800],
+            );
+        }
+    }
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn byte_sign_poll_requires_stable_width_and_resamples_only_wram() {
+    let code = [0xe2, MEMORY, 0xad, 0x10, 0x42, 0x10, 0xf9];
+    let (mut cpu, mut sys) = wait_machine(0x8000, &code);
+    let start = sys.clock.absolute;
+    cpu.skip_wait(&mut sys, 152); // I/O, not WRAM.
+    assert_eq!(sys.clock.absolute, start);
+    cpu.db = 0x7e;
+    cpu.e = false;
+    cpu.p &= !MEMORY;
+    cpu.skip_wait(&mut sys, 152);
+    assert_eq!(sys.clock.absolute, start);
+    cpu.p |= MEMORY;
+    sys.wram[0x4210] = 0x7f;
+    sys.clock.next_irq_timer = sys.clock.cycles + 152;
+    cpu.skip_wait(&mut sys, 152);
+    assert_eq!(sys.clock.absolute - start, 76);
+    assert_eq!((cpu.a, sys.open_bus), (0xab7f, 0x7f));
+    sys.clock.next_irq_timer += 1;
+    sys.wram[0x4210] = 0x80;
+    cpu.skip_wait(&mut sys, 152);
+    assert_eq!(sys.clock.absolute - start, 76);
+    assert_eq!((cpu.a, sys.open_bus), (0xab7f, 0x7f));
+}
+
+#[test]
 fn polling_matches_single_steps_across_budgets_refresh_and_scanlines() {
     const BUDGETS: &[u64] = &[1, 53, 54, 55, 107, 108, 109, 512, 1955, 5000];
     // Emulation mode branch crosses a page, but not a mapping block.
@@ -1709,6 +1760,7 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
         (&[0x18, 0x8a, 0x69, 1, 0xaa][..], 58, 4, 1),
         (&[0xcd, 0x20, 0, 0xd0, 0xfb], 216, 8, 2),
         (&[0xa5, 0x20, 0xc9, 0x80, 0x90, 0xfa], 186, 9, 3),
+        (&[0xe2, MEMORY, 0xad, 0x35, 1, 0x10, 0xf9], 228, 9, 3),
         (&[0xcb], 140, 10, 1),
     ] {
         let run = |single| {
@@ -1725,11 +1777,11 @@ fn profile_counts_the_same_guest_work_with_and_without_batches() {
         assert_eq!(counts["scheduler.master_clocks"], budget);
         assert_eq!(
             counts["cpu.data_read_bytes"],
-            counts["cpu.opcode.cd"] + counts["cpu.opcode.a5"]
+            counts["cpu.opcode.cd"] + counts["cpu.opcode.a5"] + counts["cpu.opcode.ad"]
         );
         let mut single = run(true);
         // Dispatch headroom and the activity split depend on the interpreter budget.
-        let edges = counts["cpu.opcode.d0"] + counts["cpu.opcode.90"];
+        let edges = counts["cpu.opcode.d0"] + counts["cpu.opcode.90"] + counts["cpu.opcode.10"];
         for (map, batched) in [
             (&mut counts, !cfg!(feature = "trace")),
             (&mut single, false),
