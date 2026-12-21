@@ -32,7 +32,7 @@ fn run(code: &[u8]) -> (Cpu, System) {
         let opcode = cpu.fetch_opcode(&mut sys);
         cpu.pc = cpu.pc.wrapping_add(1);
         sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+        table::execute(&mut cpu, &mut sys, opcode);
     }
     (cpu, sys)
 }
@@ -259,7 +259,7 @@ fn long_indirect_reads_a_single_bank_byte() {
     let opcode = cpu.fetch_opcode(&mut sys);
     cpu.pc = cpu.pc.wrapping_add(1);
     sys.cpu_pc_base = 1;
-    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    table::execute(&mut cpu, &mut sys, opcode);
     assert_eq!(sys.clock.absolute - start, 6 * crate::bus::SLOW as u64);
 }
 
@@ -275,7 +275,7 @@ fn jml_long_charges_only_the_operand_fetches() {
     let opcode = cpu.fetch_opcode(&mut sys);
     cpu.pc = cpu.pc.wrapping_add(1);
     sys.cpu_pc_base = 1;
-    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    table::execute(&mut cpu, &mut sys, opcode);
     assert_eq!(cpu.pb, 0);
     assert_eq!(cpu.pc, 0x0010);
     assert_eq!(sys.clock.absolute - start, 4 * crate::bus::SLOW as u64);
@@ -330,53 +330,50 @@ fn direct_indirect_operand_is_a_bank_pointer() {
         let opcode = cpu.fetch_opcode(&mut sys);
         cpu.pc = cpu.pc.wrapping_add(1);
         sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+        table::execute(&mut cpu, &mut sys, opcode);
     }
     // ADC [$10] reads the 24-bit pointer: $7F:8000 is Work RAM.
     assert_eq!(cpu.a, 0x99);
     let opcode = cpu.fetch_opcode(&mut sys);
     cpu.pc = cpu.pc.wrapping_add(1);
     sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-    table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+    table::execute(&mut cpu, &mut sys, opcode);
     // LDA [$10],Y reads 24 bits as well.
     assert_eq!(cpu.a, 0x99);
 }
 
 #[test]
 fn column_opcodes_bind_every_addressing_mode() {
-    // The $x3 column is stack relative, $x7 a 24-bit pointer on the
-    // direct page, $x13 stack relative indirect indexed and $x17 long
-    // indirect indexed: none share an implementation.
-    type Inst = fn(&mut Cpu, &mut System);
-    let groups: [(usize, Inst, Inst); 8] = [
-        (0x00, ops::ora_s, ops::ora_dil),
-        (0x20, ops::and_s, ops::and_dil),
-        (0x40, ops::eor_s, ops::eor_dil),
-        (0x60, ops::adc_s, ops::adc_dil),
-        (0x80, ops::sta_s, ops::sta_dil),
-        (0xa0, ops::lda_s, ops::lda_dil),
-        (0xc0, ops::cmp_s, ops::cmp_dil),
-        (0xe0, ops::sbc_s, ops::sbc_dil),
-    ];
-    for (base, stack_relative, direct_indirect) in groups {
-        assert!(std::ptr::fn_addr_eq(
-            table::TABLE[base + 0x3],
-            stack_relative
-        ));
-        assert!(std::ptr::fn_addr_eq(
-            table::TABLE[base + 0x7],
-            direct_indirect
-        ));
-        for other in [base + 0x1, base + 0x13, base + 0x15, base + 0x17] {
-            assert!(
-                !std::ptr::fn_addr_eq(table::TABLE[base + 0x3], table::TABLE[other]),
-                "{other:02x} shares the stack relative handler"
-            );
-            assert!(
-                !std::ptr::fn_addr_eq(table::TABLE[base + 0x7], table::TABLE[other]),
-                "{other:02x} shares the direct indirect handler"
+    let families = ["ora", "and", "eor", "adc", "sta", "lda", "cmp", "sbc"];
+    for (base, family) in (0u8..=0xe0).step_by(0x20).zip(families) {
+        for (offset, mode) in [
+            (0x01, "dix"),
+            (0x03, "s"),
+            (0x05, "d"),
+            (0x07, "dil"),
+            (0x0d, "abs"),
+            (0x0f, "long"),
+            (0x11, "diy"),
+            (0x12, "di"),
+            (0x13, "dsy"),
+            (0x15, "dx"),
+            (0x17, "dily"),
+            (0x19, "absy"),
+            (0x1d, "absx"),
+            (0x1f, "longx"),
+        ] {
+            let opcode = base + offset;
+            let expected = format!("{family}_{mode}");
+            assert_eq!(
+                table::identify(opcode),
+                Some(expected.as_str()),
+                "{opcode:02x}"
             );
         }
+        // STA has no immediate form; its slot is BIT #imm.
+        let immediate = if family == "sta" { "bit" } else { family };
+        let expected = format!("{immediate}_imm");
+        assert_eq!(table::identify(base + 9), Some(expected.as_str()));
     }
 }
 
@@ -393,7 +390,7 @@ fn run_at(pc: usize, setup: impl FnOnce(&mut Cpu, &mut System), code: &[u8]) -> 
         let opcode = cpu.fetch_opcode(&mut sys);
         cpu.pc = cpu.pc.wrapping_add(1);
         sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::TABLE[usize::from(opcode)](&mut cpu, &mut sys);
+        table::execute(&mut cpu, &mut sys, opcode);
     }
     (cpu, sys)
 }
@@ -954,7 +951,7 @@ fn wait_shortcut_rejects_io_crossings_and_other_branches() {
 }
 
 #[test]
-fn rom_prefetch_and_dispatch_match_window_reads_for_every_opcode() {
+fn rom_prefetch_matches_window_reads_for_every_opcode() {
     let mut rom = [0; 0x8000];
     for opcode in 0..=255u8 {
         let start = usize::from(opcode) * 4;
@@ -962,13 +959,19 @@ fn rom_prefetch_and_dispatch_match_window_reads_for_every_opcode() {
     }
     let (_, mut cached) = machine_with(rom);
     let (_, mut plain) = machine_with(rom);
-    for native in [false, true] {
+    for (emulation, flags) in [
+        (true, MEMORY | INDEX),
+        (false, CARRY),
+        (false, CARRY | MEMORY),
+        (false, CARRY | INDEX),
+        (false, CARRY | MEMORY | INDEX),
+    ] {
         for opcode in 0..=255u8 {
             let address = 0x808000 + u32::from(opcode) * 4;
             let execute = |sys: &mut System, prefetch: bool| {
                 let mut cpu = Cpu::new();
-                cpu.e = !native;
-                cpu.p = if native { CARRY } else { MEMORY | INDEX };
+                cpu.e = emulation;
+                cpu.p = flags;
                 cpu.set_pc_base(sys, address);
                 let op = if prefetch {
                     cpu.fetch_opcode(sys)
@@ -978,17 +981,13 @@ fn rom_prefetch_and_dispatch_match_window_reads_for_every_opcode() {
                 assert_eq!(op, opcode);
                 cpu.pc += 1;
                 sys.cpu_pc_base += 1;
-                if prefetch {
-                    table::execute(&mut cpu, sys, op);
-                } else {
-                    table::TABLE[usize::from(op)](&mut cpu, sys);
-                }
+                table::execute(&mut cpu, sys, op);
                 cpu
             };
             assert_eq!(
                 execute(&mut cached, true),
                 execute(&mut plain, false),
-                "{opcode:02x}"
+                "opcode={opcode:02x} E={emulation} P={flags:02x}"
             );
             assert_eq!(cached.clock, plain.clock);
             assert_eq!(cached.open_bus, plain.open_bus);
@@ -996,6 +995,90 @@ fn rom_prefetch_and_dispatch_match_window_reads_for_every_opcode() {
             assert_eq!(cached.cpu_pc_window, plain.cpu_pc_window);
             assert_eq!(cached.cpu_mem_speed, plain.cpu_mem_speed);
             assert!(cached.wram == plain.wram);
+        }
+    }
+}
+
+#[test]
+fn instruction_lengths_follow_memory_and_index_widths() {
+    // Independent narrow lengths in opcode order, one row per high nibble.
+    let narrow = [
+        b"2222222212113334",
+        b"2222222213113334",
+        b"3242222212113334",
+        b"2222222213113334",
+        b"1222322212113334",
+        b"2222322213114334",
+        b"1232222212113334",
+        b"2222222213113334",
+        b"2232222212113334",
+        b"2222222213113334",
+        b"2222222212113334",
+        b"2222222213113334",
+        b"2222222212113334",
+        b"2222222213113334",
+        b"2222222212113334",
+        b"2222322213113334",
+    ];
+    let mut cpu = Cpu::new();
+    for flags in [0, INDEX, MEMORY, INDEX | MEMORY] {
+        cpu.e = false;
+        cpu.p = flags;
+        for opcode in 0u8..=255 {
+            let length = narrow[usize::from(opcode >> 4)][usize::from(opcode & 15)] - b'0';
+            let extra = match opcode {
+                0x09 | 0x29 | 0x49 | 0x69 | 0x89 | 0xa9 | 0xc9 | 0xe9 => flags & MEMORY == 0,
+                0xa0 | 0xa2 | 0xc0 | 0xe0 => flags & INDEX == 0,
+                _ => false,
+            };
+            assert_eq!(
+                table::op_length(opcode, &cpu),
+                length + u8::from(extra),
+                "opcode={opcode:02x} P={flags:02x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn immediate_fetch_uses_live_width_at_bank_boundary() {
+    // At $fffd a two-byte instruction fits; a three-byte instruction
+    // advances the PC into the wrapped window and must use timed reads.
+    let (mut cpu, mut sys) = machine();
+    for (emulation, flags, wide_a, wide_index) in [
+        (true, MEMORY | INDEX, false, false),
+        (false, MEMORY | INDEX, false, false),
+        (false, MEMORY, false, true),
+        (false, INDEX, true, false),
+        (false, 0, true, true),
+    ] {
+        cpu.e = emulation;
+        cpu.p = flags;
+        for (opcode, wide) in [(0xa9, wide_a), (0xa2, wide_index)] {
+            cpu.set_pc_base(&mut sys, 0x7e_fffd);
+            cpu.a = 0;
+            cpu.x = 0;
+            sys.wram[0xfffd..=0xffff].copy_from_slice(&[opcode, 0x34, 0x12]);
+            let start = sys.clock.absolute;
+            let before = sys.clock.cycles;
+            assert_eq!(cpu.fetch_opcode(&mut sys), opcode);
+            assert_eq!(
+                sys.slow_fetch, wide,
+                "opcode={opcode:02x} E={emulation} P={flags:02x}"
+            );
+            assert_eq!(sys.clock.cycles, before + sys.cpu_mem_speed);
+            cpu.pc += 1;
+            sys.cpu_pc_base += 1;
+            table::execute(&mut cpu, &mut sys, opcode);
+            let value = if opcode == 0xa9 { cpu.a } else { cpu.x };
+            assert_eq!(value, if wide { 0x1234 } else { 0x34 });
+            assert_eq!(sys.open_bus, if wide { 0x12 } else { 0x34 });
+            assert_eq!(cpu.pc, if wide { 0 } else { 0xffff });
+            let accesses = if wide { 3 } else { 2 };
+            assert_eq!(
+                sys.clock.absolute - start,
+                accesses * crate::bus::SLOW as u64
+            );
         }
     }
 }

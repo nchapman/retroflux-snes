@@ -538,7 +538,7 @@ impl Cpu {
         // Only the last four bytes can reach the next mapping block.
         let offset = self.pc & 0x0fff;
         if offset >= 0xffc {
-            let length = table::op_length(opcode, !self.e && self.m(), !self.e && self.ix());
+            let length = table::op_length(opcode, self);
             if offset + u16::from(length) < 0x1000 {
                 return opcode;
             }

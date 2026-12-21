@@ -272,30 +272,40 @@ use PswOp::*;
 use Transfer::*;
 use YaOp::*;
 
+#[derive(Clone, Copy)]
 struct Program {
     run: fn(&mut Spc700, &mut SpcBus),
     step_count: u8,
     #[cfg(test)]
-    steps: &'static [&'static [Op]],
+    cycles: &'static [usize],
+}
+
+#[cfg(test)]
+const fn base_cycles(op: Op) -> usize {
+    match op {
+        Io(n) => n as usize,
+        Fetch(_) | Read(_, _) | Write(_, _) | Push(_) | Pop(_) => 1,
+        _ => 0,
+    }
 }
 
 // Expand each opcode into straight-line code so the compiler can fold
 // execute's match and the addressing modes. Only suspend between steps;
 // resume at the saved index without repeating any earlier bus accesses.
 macro_rules! program {
-    ($($step:tt),+ $(,)?) => {
+    ($([$($op:expr),+ $(,)?]),+ $(,)?) => {
         Program {
             run: |cpu, bus| {
-                program!(@run cpu, bus, 0; $($step),+);
+                program!(@run cpu, bus, 0; $([$($op),+]),+);
             },
-            step_count: [$(stringify!($step)),+].len() as u8,
+            step_count: [$(stringify!($($op),+)),+].len() as u8,
             #[cfg(test)]
-            steps: &[$(&$step),+],
+            cycles: const { &[$(0 $(+ base_cycles($op))+),+] },
         }
     };
     (@run $cpu:ident, $bus:ident, $index:expr; [$($op:expr),+ $(,)?], $($rest:tt),+) => {
         if $cpu.step <= $index {
-            $($cpu.execute($op, $bus);)+
+            $($cpu.execute(const { $op }, $bus);)+
             if $cpu.clock >= 0 {
                 $cpu.step = $index + 1;
                 return;
@@ -304,7 +314,7 @@ macro_rules! program {
         program!(@run $cpu, $bus, $index + 1; $($rest),+);
     };
     (@run $cpu:ident, $bus:ident, $index:expr; [$($op:expr),+ $(,)?]) => {
-        $($cpu.execute($op, $bus);)+
+        $($cpu.execute(const { $op }, $bus);)+
         $cpu.step = 0;
     };
 }
@@ -326,7 +336,7 @@ macro_rules! alu_addr {
         ]]
     };
 }
-/// ALU on A with an indirect (X) operand (2 cycles).
+/// ALU on A with an indirect (X) operand (3 cycles).
 macro_rules! alu_x {
     ($alu:expr) => {
         program![[Io(1), Read(AtX, Rd), AluWith($alu, Target::A)]]
@@ -352,7 +362,15 @@ macro_rules! alu_imm {
         program![[Fetch(Rd), AluWith($alu, Target::A)]]
     };
 }
-/// ALU between two direct page operands (3 bytes, 6 cycles); CMP discards.
+// Memory-to-memory CMP idles in place of the write, after both reads.
+const fn write_result(alu: Alu, mode: Mode) -> Op {
+    match alu {
+        Cmp => Io(1),
+        _ => Write(mode, Src::Wr),
+    }
+}
+
+/// ALU between two direct page operands (3 bytes, 6 cycles).
 macro_rules! alu_dp_dp {
     ($alu:expr) => {
         program![[
@@ -361,7 +379,7 @@ macro_rules! alu_dp_dp {
             Fetch(Dp),
             Read(Direct, Wr),
             AluWith($alu, Target::Wr),
-            Write(Direct, Src::Wr),
+            write_result($alu, Direct),
         ]]
     };
 }
@@ -410,7 +428,7 @@ macro_rules! alu_dp_imm {
             Fetch(Dp),
             Read(Direct, Wr),
             AluWith($alu, Target::Wr),
-            Write(Direct, Src::Wr),
+            write_result($alu, Direct),
         ]]
     };
 }
@@ -422,7 +440,7 @@ macro_rules! alu_xy {
             Read(AtY, Rd),
             Read(AtX, Wr),
             AluWith($alu, Target::Wr),
-            Write(AtX, Src::Wr),
+            write_result($alu, AtX),
         ]]
     };
 }
@@ -437,7 +455,7 @@ macro_rules! rmw_dp {
         ]]
     };
 }
-/// Read-modify-write of an absolute byte (6 cycles).
+/// Read-modify-write of an absolute byte (5 cycles).
 macro_rules! rmw_addr {
     ($modify:expr) => {
         program![[
@@ -467,7 +485,7 @@ macro_rules! store_dp {
         program![[Fetch(Dp)], [Read(Direct, Discard)], [Write(Direct, $src)],]
     };
 }
-/// Store into an absolute byte after a dummy read (6 cycles).
+/// Store into an absolute byte after a dummy read (5 cycles).
 macro_rules! store_addr {
     ($src:expr) => {
         program![
@@ -488,7 +506,7 @@ macro_rules! store_dp_index {
         ]
     };
 }
-/// Store into an !aa+X or !aa+Y byte after a dummy read (7 cycles).
+/// Store into an !aa+X or !aa+Y byte after a dummy read (6 cycles).
 macro_rules! store_addr_index {
     ($src:expr, $mode:ident) => {
         program![
@@ -1452,453 +1470,395 @@ impl Spc700 {
     }
 }
 
-/// Micro-programs of all 256 opcodes; the opcode fetch precedes step 0.
-/// Each entry lists the steps, each step its bus cycles.
-static PROGRAMS: [Program; 256] = [
-    program![[Io(1)]],      // 00 NOP
-    tcall!(0),              // 01 TCALL 0
-    set_bit!(Set(0)),       // 02 SET1 dd:0
-    branch_bit!(BitSet(0)), // 03 BBS0 dd,rr
-    alu_dp!(Or),            // 04 OR A,dd
-    alu_addr!(Or),          // 05 OR A,!aa
-    alu_x!(Or),             // 06 OR A,(X)
-    alu_idx!(Or),           // 07 OR A,[dd+X]
-    alu_imm!(Or),           // 08 OR A,#ii
-    alu_dp_dp!(Or),         // 09 OR dd,dd
-    bit_op_io!(Or1),        // 0A OR1 C,!aa.b
-    rmw_dp!(Modify::Asl),   // 0B ASL dd
-    rmw_addr!(Modify::Asl), // 0C ASL !aa
-    push!(Src::Psw),        // 0D PUSH PSW
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Read(Abs, Rd),
-        Read(Abs, Discard),
-        RdOrA,
-        Write(Abs, Src::Rd),
-    ]], // 0E OR !aa,A
-    program![[
-        Vect(0),
-        Read(Indirect, AddrL),
-        Read(Indirect1, AddrH),
-        Io(2),
-        Push(Src::PcH),
-        Push(Src::PcL),
-        Push(Src::Psw),
-        Goto(Brk),
-    ]], // 0F BRK
-    branch!(NotNegative),   // 10 BPL
-    tcall!(1),              // 11 TCALL 1
-    set_bit!(Clr(0)),       // 12 CLR1 dd:0
-    branch_bit!(BitClr(0)), // 13 BBC0 dd,rr
-    alu_dp_x!(Or),          // 14 OR A,dd+X
-    alu_addr_index!(Or, AbsX), // 15 OR A,!aa+X
-    alu_addr_index!(Or, AbsY), // 16 OR A,!aa+Y
-    alu_ind_y!(Or),         // 17 OR A,[dd]+Y
-    alu_dp_imm!(Or),        // 18 OR dd,#ii
-    alu_xy!(Or),            // 19 OR (X),(Y)
-    program![[
-        Fetch(Dp),
-        Read(Direct, Rd),
-        RdStep(-1),
-        Write(DirectPostInc, Src::Rd),
-        Read(Direct, RdAddH),
-        NzRd,
-        Write(Direct, Src::RdH),
-    ]], // 1A DECW dd
-    rmw_dp_x!(Modify::Asl), // 1B ASL dd+X
-    unary!(ModifyReg(ModifyReg::AslA)), // 1C ASL A
-    unary!(ModifyReg(ModifyReg::DecX)), // 1D DEC X
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Read(Abs, Rd),
-        AluWith(Cmp, Target::X),
-    ]], // 1E CMP X,!aa
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Io(1),
-        Ptr(PtrBase::AbsX),
-        Read(Indirect, AddrL),
-        Read(Indirect1, AddrH),
-        Goto(ToAddr),
-    ]], // 1F JMP [!aa+X]
-    psw_op!(ClrP),          // 20 CLRP
-    tcall!(2),              // 21 TCALL 2
-    set_bit!(Set(1)),       // 22 SET1 dd:1
-    branch_bit!(BitSet(1)), // 23 BBS1 dd,rr
-    alu_dp!(And),           // 24 AND A,dd
-    alu_addr!(And),         // 25 AND A,!aa
-    alu_x!(And),            // 26 AND A,(X)
-    alu_idx!(And),          // 27 AND A,[dd+X]
-    alu_imm!(And),          // 28 AND A,#ii
-    alu_dp_dp!(And),        // 29 AND dd,dd
-    bit_op_io!(Or1Not),     // 2A OR1 C,!aa.b
-    rmw_dp!(Modify::Rol),   // 2B ROL dd
-    rmw_addr!(Modify::Rol), // 2C ROL !aa
-    push!(Src::A),          // 2D PUSH A
-    branch_bit!(ANeWr),     // 2E CBNE dd,rr
-    branch!(Always),        // 2F BRA
-    branch!(Negative),      // 30 BN
-    tcall!(3),              // 31 TCALL 3
-    set_bit!(Clr(1)),       // 32 CLR1 dd:1
-    branch_bit!(BitClr(1)), // 33 BBC1 dd,rr
-    alu_dp_x!(And),         // 34 AND A,dd+X
-    alu_addr_index!(And, AbsX), // 35 AND A,!aa+X
-    alu_addr_index!(And, AbsY), // 36 AND A,!aa+Y
-    alu_ind_y!(And),        // 37 AND A,[dd]+Y
-    alu_dp_imm!(And),       // 38 AND dd,#ii
-    alu_xy!(And),           // 39 AND (X),(Y)
-    program![[
-        Fetch(Dp),
-        Read(Direct, Rd),
-        RdStep(1),
-        Write(DirectPostInc, Src::Rd),
-        Read(Direct, RdAddH),
-        NzRd,
-        Write(Direct, Src::RdH),
-    ]], // 3A INCW dd
-    rmw_dp_x!(Modify::Rol), // 3B ROL dd+X
-    unary!(ModifyReg(ModifyReg::RolA)), // 3C ROL A
-    unary!(ModifyReg(ModifyReg::IncX)), // 3D INC X
-    program![[Fetch(Dp), Read(Direct, Rd), AluWith(Cmp, Target::X)]], // 3E CMP X,dd
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Io(3),
-        Push(Src::PcH),
-        Push(Src::PcL),
-        Goto(ToAddr),
-    ]], // 3F CALL !aa
-    psw_op!(SetP),          // 40 SETP
-    tcall!(4),              // 41 TCALL 4
-    set_bit!(Set(2)),       // 42 SET1 dd:2
-    branch_bit!(BitSet(2)), // 43 BBS2 dd,rr
-    alu_dp!(Eor),           // 44 EOR A,dd
-    alu_addr!(Eor),         // 45 EOR A,!aa
-    alu_x!(Eor),            // 46 EOR A,(X)
-    alu_idx!(Eor),          // 47 EOR A,[dd+X]
-    alu_imm!(Eor),          // 48 EOR A,#ii
-    alu_dp_dp!(Eor),        // 49 EOR dd,dd
-    bit_op!(And1),          // 4A AND1 C,!aa.b
-    rmw_dp!(Modify::Lsr),   // 4B LSR dd
-    rmw_addr!(Modify::Lsr), // 4C LSR !aa
-    push!(Src::X),          // 4D PUSH X
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Read(Abs, Rd),
-        Read(Abs, Discard),
-        RdAndNotA,
-        Write(Abs, Src::Rd),
-    ]], // 4E TCLR1 !aa
-    program![[
-        Fetch(Rd),
-        Io(2),
-        Push(Src::PcH),
-        Push(Src::PcL),
-        Goto(Pcall),
-    ]], // 4F PCALL
-    branch!(NotOverflow),   // 50 BVC
-    tcall!(5),              // 51 TCALL 5
-    set_bit!(Clr(2)),       // 52 CLR1 dd:2
-    branch_bit!(BitClr(2)), // 53 BBC2 dd,rr
-    alu_dp_x!(Eor),         // 54 EOR A,dd+X
-    alu_addr_index!(Eor, AbsX), // 55 EOR A,!aa+X
-    alu_addr_index!(Eor, AbsY), // 56 EOR A,!aa+Y
-    alu_ind_y!(Eor),        // 57 EOR A,[dd]+Y
-    alu_dp_imm!(Eor),       // 58 EOR dd,#ii
-    alu_xy!(Eor),           // 59 EOR (X),(Y)
-    program![[Fetch(Dp), Read(Direct, Rd), Read(Direct1, RdH), Ya(Cmpw)]], // 5A CMPW YA,!aa
-    rmw_dp_x!(Modify::Lsr), // 5B LSR dd+X
-    unary!(ModifyReg(ModifyReg::LsrA)), // 5C LSR A
-    unary!(Move(XA)),       // 5D MOV X,A
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        Read(Abs, Rd),
-        AluWith(Cmp, Target::Y),
-    ]], // 5E CMP Y,!aa
-    program![[Fetch(AddrL), Fetch(AddrH), Goto(ToAddr)]], // 5F JMP !aa
-    psw_op!(ClrC),          // 60 CLRC
-    tcall!(6),              // 61 TCALL 6
-    set_bit!(Set(3)),       // 62 SET1 dd:3
-    branch_bit!(BitSet(3)), // 63 BBS3 dd,rr
-    alu_dp!(Cmp),           // 64 CMP A,dd
-    alu_addr!(Cmp),         // 65 CMP A,!aa
-    alu_x!(Cmp),            // 66 CMP A,(X)
-    alu_idx!(Cmp),          // 67 CMP A,[dd+X]
-    alu_imm!(Cmp),          // 68 CMP A,#ii
-    program![[
-        Fetch(Sp),
-        Read(DirectSp, Rd),
-        Fetch(Dp),
-        Read(Direct, Wr),
-        AluWith(Cmp, Target::Wr),
-        Io(1),
-    ]], // 69 CMP dd,dd
-    bit_op!(And1Not),       // 6A AND1 C,!aa.b
-    rmw_dp!(Modify::Ror),   // 6B ROR dd
-    rmw_addr!(Modify::Ror), // 6C ROR !aa
-    push!(Src::Y),          // 6D PUSH Y
-    program![[
-        Fetch(Dp),
-        Read(Direct, Wr),
-        WrDec,
-        Write(Direct, Src::Wr),
-        Fetch(Rd),
-        Branch(WrNonZero),
-    ]], // 6E DBNZ dd,rr
-    program![[Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]], // 6F RTS
-    branch!(Overflow),      // 70 BVS
-    tcall!(7),              // 71 TCALL 7
-    set_bit!(Clr(3)),       // 72 CLR1 dd:3
-    branch_bit!(BitClr(3)), // 73 BBC3 dd,rr
-    alu_dp_x!(Cmp),         // 74 CMP A,dd+X
-    alu_addr_index!(Cmp, AbsX), // 75 CMP A,!aa+X
-    alu_addr_index!(Cmp, AbsY), // 76 CMP A,!aa+Y
-    alu_ind_y!(Cmp),        // 77 CMP A,[dd]+Y
-    program![[
-        Fetch(Rd),
-        Fetch(Dp),
-        Read(Direct, Wr),
-        AluWith(Cmp, Target::Wr),
-        Io(1),
-    ]], // 78 CMP dd,#ii
-    program![[
-        Io(1),
-        Read(AtY, Rd),
-        Read(AtX, Wr),
-        AluWith(Cmp, Target::Wr),
-        Io(1),
-    ]], // 79 CMP (X),(Y)
-    program![[
-        Fetch(Dp),
-        Read(Direct, Rd),
-        Io(1),
-        Read(Direct1, RdH),
-        Ya(Addw),
-    ]], // 7A ADDW YA,!aa
-    rmw_dp_x!(Modify::Ror), // 7B ROR dd+X
-    unary!(ModifyReg(ModifyReg::RorA)), // 7C ROR A
-    unary!(Move(AX)),       // 7D MOV A,X
-    program![[Fetch(Dp)], [Read(Direct, Rd), AluWith(Cmp, Target::Y)]], // 7E CMP Y,dd
-    program![[Pop(Psw), Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]], // 7F RTI
-    psw_op!(SetC),          // 80 SETC
-    tcall!(8),              // 81 TCALL 8
-    set_bit!(Set(4)),       // 82 SET1 dd:4
-    branch_bit!(BitSet(4)), // 83 BBS4 dd,rr
-    alu_dp!(Adc),           // 84 ADC A,dd
-    alu_addr!(Adc),         // 85 ADC A,!aa
-    alu_x!(Adc),            // 86 ADC A,(X)
-    alu_idx!(Adc),          // 87 ADC A,[dd+X]
-    alu_imm!(Adc),          // 88 ADC A,#ii
-    alu_dp_dp!(Adc),        // 89 ADC dd,dd
-    bit_op_io!(Eor1),       // 8A EOR1 C,!aa.b
-    rmw_dp!(Modify::Dec),   // 8B DEC dd
-    rmw_addr!(Modify::Dec), // 8C DEC !aa
-    program![[Fetch(Y)]],   // 8D MOV Y,#ii
-    pop!(Psw),              // 8E POP PSW
-    program![
-        [Fetch(Rd), Fetch(Dp)],
-        [Read(Direct, Discard)],
-        [Write(Direct, Src::Rd)],
-    ], // 8F MOV dd,#ii
-    branch!(NotCarry),      // 90 BCC
-    tcall!(9),              // 91 TCALL 9
-    set_bit!(Clr(4)),       // 92 CLR1 dd:4
-    branch_bit!(BitClr(4)), // 93 BBC4 dd,rr
-    alu_dp_x!(Adc),         // 94 ADC A,dd+X
-    alu_addr_index!(Adc, AbsX), // 95 ADC A,!aa+X
-    alu_addr_index!(Adc, AbsY), // 96 ADC A,!aa+Y
-    alu_ind_y!(Adc),        // 97 ADC A,[dd]+Y
-    alu_dp_imm!(Adc),       // 98 ADC dd,#ii
-    alu_xy!(Adc),           // 99 ADC (X),(Y)
-    program![[
-        Fetch(Dp),
-        Read(Direct, Rd),
-        Io(1),
-        Read(Direct1, RdH),
-        Ya(Subw),
-    ]], // 9A SUBW YA,!aa
-    rmw_dp_x!(Modify::Dec), // 9B DEC dd+X
-    unary!(ModifyReg(ModifyReg::DecA)), // 9C DEC A
-    unary!(Move(XSp)),      // 9D MOV X,SP
-    program![[Io(11), Ya(Div)]], // 9E DIV YA,X
-    program![[Io(4), Ya(Xcn)]], // 9F XCN A
-    psw_op_3!(Ei),          // A0 EI
-    tcall!(10),             // A1 TCALL 10
-    set_bit!(Set(5)),       // A2 SET1 dd:5
-    branch_bit!(BitSet(5)), // A3 BBS5 dd,rr
-    alu_dp!(Sbc),           // A4 SBC A,dd
-    alu_addr!(Sbc),         // A5 SBC A,!aa
-    alu_x!(Sbc),            // A6 SBC A,(X)
-    alu_idx!(Sbc),          // A7 SBC A,[dd+X]
-    alu_imm!(Sbc),          // A8 SBC A,#ii
-    alu_dp_dp!(Sbc),        // A9 SBC dd,dd
-    program![
-        [Fetch(AddrL), Fetch(AddrH)],
-        [SplitBit, Read(Abs, Rd), BitUpdate(Mov1C)],
-    ], // AA MOV1 C,!aa.b
-    rmw_dp!(Modify::Inc),   // AB INC dd
-    rmw_addr!(Modify::Inc), // AC INC !aa
-    program![[Fetch(Rd), AluWith(Cmp, Target::Y)]], // AD CMP Y,#ii
-    pop!(A),                // AE POP A
-    program![[Io(2)], [Write(AtXPostInc, Src::A)]], // AF MOV (X)+,A
-    branch!(Carry),         // B0 BCS
-    tcall!(11),             // B1 TCALL 11
-    set_bit!(Clr(5)),       // B2 CLR1 dd:5
-    branch_bit!(BitClr(5)), // B3 BBC5 dd,rr
-    alu_dp_x!(Sbc),         // B4 SBC A,dd+X
-    alu_addr_index!(Sbc, AbsX), // B5 SBC A,!aa+X
-    alu_addr_index!(Sbc, AbsY), // B6 SBC A,!aa+Y
-    alu_ind_y!(Sbc),        // B7 SBC A,[dd]+Y
-    alu_dp_imm!(Sbc),       // B8 SBC dd,#ii
-    alu_xy!(Sbc),           // B9 SBC (X),(Y)
-    program![
-        [Fetch(Sp)],
-        [Read(DirectSp, A), Io(1)],
-        [Read(DirectSp1, Y), Nz16],
-    ], // BA MOV YA,!aa
-    rmw_dp_x!(Modify::Inc), // BB INC dd+X
-    unary!(ModifyReg(ModifyReg::IncA)), // BC INC A
-    unary!(Move(SpX)),      // BD MOV SP,X
-    program![[Io(2), Ya(Das)]], // BE DAS A
-    program![[Io(1)], [Read(AtXPostInc, A), Io(1)]], // BF MOV A,(X)+
-    psw_op_3!(Di),          // C0 DI
-    tcall!(12),             // C1 TCALL 12
-    set_bit!(Set(6)),       // C2 SET1 dd:6
-    branch_bit!(BitSet(6)), // C3 BBS6 dd,rr
-    store_dp!(Src::A),      // C4 MOV dd,A
-    store_addr!(Src::A),    // C5 MOV !aa,A
-    program![[Io(1)], [Read(AtX, Discard)], [Write(AtX, Src::A)]], // C6 MOV (X),A
-    program![
-        [Fetch(Sp), Io(1)],
-        [Ptr(PtrBase::SpX), Read(Indirect, AddrL)],
-        [Read(Indirect1, AddrH)],
-        [Read(Abs, Discard)],
-        [Write(Abs, Src::A)],
-    ], // C7 MOV [dd+X]+Y,A
-    program![[Fetch(Rd), AluWith(Cmp, Target::X)]], // C8 CMP X,#ii
-    store_addr!(Src::X),    // C9 MOV !aa,X
-    program![
-        [Fetch(AddrL), Fetch(AddrH)],
-        [SplitBit, Read(Abs, Rd), BitUpdate(Mov1Mem), Io(1)],
-        [Write(Abs, Src::Rd)],
-    ], // CA MOV1 !aa.b,C
-    store_dp!(Src::Y),      // CB MOV dd,Y
-    store_addr!(Src::Y),    // CC MOV !aa,Y
-    program![[Fetch(X)]],   // CD MOV X,#ii
-    pop!(X),                // CE POP X
-    program![[Io(8), Ya(Mul)]], // CF MUL YA
-    branch!(NotZero),       // D0 BNE
-    tcall!(13),             // D1 TCALL 13
-    set_bit!(Clr(6)),       // D2 CLR1 dd:6
-    branch_bit!(BitClr(6)), // D3 BBC6 dd,rr
-    store_dp_index!(Src::A, DirectX), // D4 MOV dd+X,A
-    store_addr_index!(Src::A, AbsX), // D5 MOV !aa+X,A
-    store_addr_index!(Src::A, AbsY), // D6 MOV !aa+Y,A
-    program![
-        [Fetch(Sp)],
-        [Ptr(PtrBase::Sp), Read(Indirect, AddrL)],
-        [Read(Indirect1, AddrH), Io(1)],
-        [Read(AbsY, Discard)],
-        [Write(AbsY, Src::A)],
-    ], // D7 MOV [dd]+Y,A
-    store_dp!(Src::X),      // D8 MOV dd,X
-    store_dp_index!(Src::X, DirectY), // D9 MOV dd+Y,X
-    program![
-        [Fetch(Dp)],
-        [Read(Direct, Discard)],
-        [Write(Direct, Src::A)],
-        [Write(Direct1, Src::Y)],
-    ], // DA MOV !aa,YA
-    store_dp_index!(Src::Y, DirectX), // DB MOV dd+X,Y
-    unary!(ModifyReg(ModifyReg::DecY)), // DC DEC Y
-    unary!(Move(AY)),       // DD MOV A,Y
-    program![[
-        Fetch(Dp),
-        Io(1),
-        Read(DirectX, Wr),
-        Fetch(Rd),
-        Io(1),
-        Branch(ANeWr),
-    ]], // DE CBNE dd+X,rr
-    program![[Io(2), Ya(Daa)]], // DF DAA A
-    psw_op!(ClrV),          // E0 CLRV
-    tcall!(14),             // E1 TCALL 14
-    set_bit!(Set(7)),       // E2 SET1 dd:7
-    branch_bit!(BitSet(7)), // E3 BBS7 dd,rr
-    load_dp!(A),            // E4 MOV A,dd
-    load_addr!(A),          // E5 MOV A,!aa
-    program![[Io(1)], [Read(AtX, A)]], // E6 MOV A,(X)
-    program![
-        [Fetch(DpX), Io(1)],
-        [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
-        [Read(Indirect1, AddrH)],
-        [Read(Abs, A)],
-    ], // E7 MOV A,[dd+X]
-    program![[Fetch(A)]],   // E8 MOV A,#ii
-    program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, X)]], // E9 MOV X,!aa
-    program![[
-        Fetch(AddrL),
-        Fetch(AddrH),
-        SplitBit,
-        Read(Abs, Rd),
-        BitUpdate(Not1),
-        Write(Abs, Src::Rd),
-    ]], // EA NOT1 !aa.b
-    program![[Fetch(Sp)], [Read(DirectSp, Y)]], // EB MOV Y,dd
-    program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, Y)]], // EC MOV Y,!aa
-    psw_op_3!(NotC),        // ED NOTC
-    pop!(Y),                // EE POP Y
-    program![[Io(2), Goto(PcDec)]], // EF SLEEP
-    branch!(Zero),          // F0 BEQ
-    tcall!(15),             // F1 TCALL 15
-    set_bit!(Clr(7)),       // F2 CLR1 dd:7
-    branch_bit!(BitClr(7)), // F3 BBC7 dd,rr
-    load_dp_index!(A, DirectSpX), // F4 MOV A,dd+X
-    load_addr_index!(A, AbsX), // F5 MOV A,!aa+X
-    load_addr_index!(A, AbsY), // F6 MOV A,!aa+Y
-    program![
-        [Fetch(Dp), Io(1)],
-        [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
-        [Read(Indirect1, AddrH)],
-        [Read(AbsY, A)],
-    ], // F7 MOV A,[dd]+Y
-    program![[Fetch(Sp)], [Read(DirectSp, X)]], // F8 MOV X,dd
-    load_dp_index!(X, DirectSpY), // F9 MOV X,dd+Y
-    program![
-        [Fetch(Sp)],
-        [Read(DirectSp, Rd)],
-        [Fetch(Dp)],
-        [Write(Direct, Src::Rd)],
-    ], // FA MOV dd,!aa
-    load_dp_index!(Y, DirectSpX), // FB MOV Y,dd+X
-    unary!(ModifyReg(ModifyReg::IncY)), // FC INC Y
-    unary!(Move(YA)),       // FD MOV Y,A
-    program![[Fetch(Rd), Io(1), YDec, Io(1), Branch(YNonZero)]], // FE DBNZ Y,rr
-    program![[Io(2), Goto(PcDec)]], // FF STOP
-];
+// Field selection happens during const evaluation. Each entry is a distinct
+// non-capturing handler, so addressing modes and micro-ops stay constant.
+macro_rules! alu_memory {
+    ($alu:ident, $row:ident, $mode:ident) => {
+        [
+            [alu_dp!($alu), alu_addr!($alu), alu_x!($alu), alu_idx!($alu)],
+            [
+                alu_dp_x!($alu),
+                alu_addr_index!($alu, AbsX),
+                alu_addr_index!($alu, AbsY),
+                alu_ind_y!($alu),
+            ],
+        ][$row][$mode]
+    };
+}
+
+macro_rules! alu_pair {
+    ($alu:ident, $row:ident, $mode:ident) => {
+        [
+            [alu_imm!($alu), alu_dp_dp!($alu)],
+            [alu_dp_imm!($alu), alu_xy!($alu)],
+        ][$row][$mode]
+    };
+}
+
+macro_rules! bit_family {
+    ($bit:ident, $handler:ident, $kind:ident) => {
+        [
+            $handler!($kind(0)),
+            $handler!($kind(1)),
+            $handler!($kind(2)),
+            $handler!($kind(3)),
+            $handler!($kind(4)),
+            $handler!($kind(5)),
+            $handler!($kind(6)),
+            $handler!($kind(7)),
+        ][$bit]
+    };
+}
+
+// Evaluate all 256 encodings at build time: an uncovered byte fails the build.
+static PROGRAMS: [Program; 256] = {
+    let mut programs = [decode(0); 256];
+    let mut i = 1;
+    while i < programs.len() {
+        programs[i] = decode(i as u8);
+        i += 1;
+    }
+    programs
+};
+
+/// The opcode fetch precedes step 0. Keep the isolated encodings in byte order.
+#[retroflux_cpu::decoder(8)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the complete checked instruction map together"
+)]
+const fn decode(opcode: u8) -> Program {
+    match opcode {
+        Tcall("vector:r4 0001") => [
+            tcall!(0),
+            tcall!(1),
+            tcall!(2),
+            tcall!(3),
+            tcall!(4),
+            tcall!(5),
+            tcall!(6),
+            tcall!(7),
+            tcall!(8),
+            tcall!(9),
+            tcall!(10),
+            tcall!(11),
+            tcall!(12),
+            tcall!(13),
+            tcall!(14),
+            tcall!(15),
+        ][vector],
+        Set1("bit:r3 0 0010") => bit_family!(bit, set_bit, Set),
+        Clr1("bit:r3 1 0010") => bit_family!(bit, set_bit, Clr),
+        Bbs("bit:r3 0 0011") => bit_family!(bit, branch_bit, BitSet),
+        Bbc("bit:r3 1 0011") => bit_family!(bit, branch_bit, BitClr),
+
+        OrMemory("000 row:r1 01 mode:r2") => alu_memory!(Or, row, mode),
+        AndMemory("001 row:r1 01 mode:r2") => alu_memory!(And, row, mode),
+        EorMemory("010 row:r1 01 mode:r2") => alu_memory!(Eor, row, mode),
+        CmpMemory("011 row:r1 01 mode:r2") => alu_memory!(Cmp, row, mode),
+        AdcMemory("100 row:r1 01 mode:r2") => alu_memory!(Adc, row, mode),
+        SbcMemory("101 row:r1 01 mode:r2") => alu_memory!(Sbc, row, mode),
+        OrPair("000 row:r1 100 mode:r1") => alu_pair!(Or, row, mode),
+        AndPair("001 row:r1 100 mode:r1") => alu_pair!(And, row, mode),
+        EorPair("010 row:r1 100 mode:r1") => alu_pair!(Eor, row, mode),
+        CmpPair("011 row:r1 100 mode:r1") => alu_pair!(Cmp, row, mode),
+        AdcPair("100 row:r1 100 mode:r1") => alu_pair!(Adc, row, mode),
+        SbcPair("101 row:r1 100 mode:r1") => alu_pair!(Sbc, row, mode),
+
+        Nop(0x00) => program![[Io(1)]],
+        Or1(0x0a) => bit_op_io!(Or1),
+        AslDp(0x0b) => rmw_dp!(Modify::Asl),
+        AslAbs(0x0c) => rmw_addr!(Modify::Asl),
+        PushPsw(0x0d) => push!(Src::Psw),
+        Tset1(0x0e) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Read(Abs, Rd),
+            Read(Abs, Discard),
+            RdOrA,
+            Write(Abs, Src::Rd),
+        ]],
+        Brk(0x0f) => program![[
+            Vect(0),
+            Read(Indirect, AddrL),
+            Read(Indirect1, AddrH),
+            Io(2),
+            Push(Src::PcH),
+            Push(Src::PcL),
+            Push(Src::Psw),
+            Goto(Brk),
+        ]],
+        Bpl(0x10) => branch!(NotNegative),
+        Decw(0x1a) => program![[
+            Fetch(Dp),
+            Read(Direct, Rd),
+            RdStep(-1),
+            Write(DirectPostInc, Src::Rd),
+            Read(Direct, RdAddH),
+            NzRd,
+            Write(Direct, Src::RdH),
+        ]],
+        AslDpX(0x1b) => rmw_dp_x!(Modify::Asl),
+        AslA(0x1c) => unary!(ModifyReg(ModifyReg::AslA)),
+        DecX(0x1d) => unary!(ModifyReg(ModifyReg::DecX)),
+        CmpXAbs(0x1e) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Read(Abs, Rd),
+            AluWith(Cmp, Target::X),
+        ]],
+        JmpIndirectX(0x1f) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Io(1),
+            Ptr(PtrBase::AbsX),
+            Read(Indirect, AddrL),
+            Read(Indirect1, AddrH),
+            Goto(ToAddr),
+        ]],
+        Clrp(0x20) => psw_op!(ClrP),
+        Or1Not(0x2a) => bit_op_io!(Or1Not),
+        RolDp(0x2b) => rmw_dp!(Modify::Rol),
+        RolAbs(0x2c) => rmw_addr!(Modify::Rol),
+        PushA(0x2d) => push!(Src::A),
+        Cbne(0x2e) => branch_bit!(ANeWr),
+        Bra(0x2f) => branch!(Always),
+        Bmi(0x30) => branch!(Negative),
+        Incw(0x3a) => program![[
+            Fetch(Dp),
+            Read(Direct, Rd),
+            RdStep(1),
+            Write(DirectPostInc, Src::Rd),
+            Read(Direct, RdAddH),
+            NzRd,
+            Write(Direct, Src::RdH),
+        ]],
+        RolDpX(0x3b) => rmw_dp_x!(Modify::Rol),
+        RolA(0x3c) => unary!(ModifyReg(ModifyReg::RolA)),
+        IncX(0x3d) => unary!(ModifyReg(ModifyReg::IncX)),
+        CmpXDp(0x3e) => program![[Fetch(Dp), Read(Direct, Rd), AluWith(Cmp, Target::X)]],
+        Call(0x3f) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Io(3),
+            Push(Src::PcH),
+            Push(Src::PcL),
+            Goto(ToAddr),
+        ]],
+        Setp(0x40) => psw_op!(SetP),
+        And1(0x4a) => bit_op!(And1),
+        LsrDp(0x4b) => rmw_dp!(Modify::Lsr),
+        LsrAbs(0x4c) => rmw_addr!(Modify::Lsr),
+        PushX(0x4d) => push!(Src::X),
+        Tclr1(0x4e) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Read(Abs, Rd),
+            Read(Abs, Discard),
+            RdAndNotA,
+            Write(Abs, Src::Rd),
+        ]],
+        Pcall(0x4f) => program![[
+            Fetch(Rd),
+            Io(2),
+            Push(Src::PcH),
+            Push(Src::PcL),
+            Goto(Pcall),
+        ]],
+        Bvc(0x50) => branch!(NotOverflow),
+        Cmpw(0x5a) => program![[Fetch(Dp), Read(Direct, Rd), Read(Direct1, RdH), Ya(Cmpw)]],
+        LsrDpX(0x5b) => rmw_dp_x!(Modify::Lsr),
+        LsrA(0x5c) => unary!(ModifyReg(ModifyReg::LsrA)),
+        MovXA(0x5d) => unary!(Move(XA)),
+        CmpYAbs(0x5e) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            Read(Abs, Rd),
+            AluWith(Cmp, Target::Y),
+        ]],
+        Jmp(0x5f) => program![[Fetch(AddrL), Fetch(AddrH), Goto(ToAddr)]],
+        Clrc(0x60) => psw_op!(ClrC),
+        And1Not(0x6a) => bit_op!(And1Not),
+        RorDp(0x6b) => rmw_dp!(Modify::Ror),
+        RorAbs(0x6c) => rmw_addr!(Modify::Ror),
+        PushY(0x6d) => push!(Src::Y),
+        DbnzDp(0x6e) => program![[
+            Fetch(Dp),
+            Read(Direct, Wr),
+            WrDec,
+            Write(Direct, Src::Wr),
+            Fetch(Rd),
+            Branch(WrNonZero),
+        ]],
+        Ret(0x6f) => program![[Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]],
+        Bvs(0x70) => branch!(Overflow),
+        Addw(0x7a) => program![[
+            Fetch(Dp),
+            Read(Direct, Rd),
+            Io(1),
+            Read(Direct1, RdH),
+            Ya(Addw),
+        ]],
+        RorDpX(0x7b) => rmw_dp_x!(Modify::Ror),
+        RorA(0x7c) => unary!(ModifyReg(ModifyReg::RorA)),
+        MovAX(0x7d) => unary!(Move(AX)),
+        CmpYDp(0x7e) => program![[Fetch(Dp)], [Read(Direct, Rd), AluWith(Cmp, Target::Y)]],
+        Reti(0x7f) => program![[Pop(Psw), Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]],
+        Setc(0x80) => psw_op!(SetC),
+        Eor1(0x8a) => bit_op_io!(Eor1),
+        DecDp(0x8b) => rmw_dp!(Modify::Dec),
+        DecAbs(0x8c) => rmw_addr!(Modify::Dec),
+        MovYImm(0x8d) => program![[Fetch(Y)]],
+        PopPsw(0x8e) => pop!(Psw),
+        MovDpImm(0x8f) => program![
+            [Fetch(Rd), Fetch(Dp)],
+            [Read(Direct, Discard)],
+            [Write(Direct, Src::Rd)],
+        ],
+        Bcc(0x90) => branch!(NotCarry),
+        Subw(0x9a) => program![[
+            Fetch(Dp),
+            Read(Direct, Rd),
+            Io(1),
+            Read(Direct1, RdH),
+            Ya(Subw),
+        ]],
+        DecDpX(0x9b) => rmw_dp_x!(Modify::Dec),
+        DecA(0x9c) => unary!(ModifyReg(ModifyReg::DecA)),
+        MovXSp(0x9d) => unary!(Move(XSp)),
+        Div(0x9e) => program![[Io(11), Ya(Div)]],
+        Xcn(0x9f) => program![[Io(4), Ya(Xcn)]],
+        Ei(0xa0) => psw_op_3!(Ei),
+        Mov1Carry(0xaa) => program![
+            [Fetch(AddrL), Fetch(AddrH)],
+            [SplitBit, Read(Abs, Rd), BitUpdate(Mov1C)],
+        ],
+        IncDp(0xab) => rmw_dp!(Modify::Inc),
+        IncAbs(0xac) => rmw_addr!(Modify::Inc),
+        CmpYImm(0xad) => program![[Fetch(Rd), AluWith(Cmp, Target::Y)]],
+        PopA(0xae) => pop!(A),
+        MovPostIncA(0xaf) => program![[Io(2)], [Write(AtXPostInc, Src::A)]],
+        Bcs(0xb0) => branch!(Carry),
+        MovYaDp(0xba) => program![
+            [Fetch(Sp)],
+            [Read(DirectSp, A), Io(1)],
+            [Read(DirectSp1, Y), Nz16],
+        ],
+        IncDpX(0xbb) => rmw_dp_x!(Modify::Inc),
+        IncA(0xbc) => unary!(ModifyReg(ModifyReg::IncA)),
+        MovSpX(0xbd) => unary!(Move(SpX)),
+        Das(0xbe) => program![[Io(2), Ya(Das)]],
+        MovAPostInc(0xbf) => program![[Io(1)], [Read(AtXPostInc, A), Io(1)]],
+        Di(0xc0) => psw_op_3!(Di),
+        MovDpA(0xc4) => store_dp!(Src::A),
+        MovAbsA(0xc5) => store_addr!(Src::A),
+        MovAtXA(0xc6) => program![[Io(1)], [Read(AtX, Discard)], [Write(AtX, Src::A)]],
+        MovIndirectXA(0xc7) => program![
+            [Fetch(Sp), Io(1)],
+            [Ptr(PtrBase::SpX), Read(Indirect, AddrL)],
+            [Read(Indirect1, AddrH)],
+            [Read(Abs, Discard)],
+            [Write(Abs, Src::A)],
+        ],
+        CmpXImm(0xc8) => program![[Fetch(Rd), AluWith(Cmp, Target::X)]],
+        MovAbsX(0xc9) => store_addr!(Src::X),
+        Mov1Mem(0xca) => program![
+            [Fetch(AddrL), Fetch(AddrH)],
+            [SplitBit, Read(Abs, Rd), BitUpdate(Mov1Mem), Io(1)],
+            [Write(Abs, Src::Rd)],
+        ],
+        MovDpY(0xcb) => store_dp!(Src::Y),
+        MovAbsY(0xcc) => store_addr!(Src::Y),
+        MovXImm(0xcd) => program![[Fetch(X)]],
+        PopX(0xce) => pop!(X),
+        Mul(0xcf) => program![[Io(8), Ya(Mul)]],
+        Bne(0xd0) => branch!(NotZero),
+        MovDpXA(0xd4) => store_dp_index!(Src::A, DirectX),
+        MovAbsXA(0xd5) => store_addr_index!(Src::A, AbsX),
+        MovAbsYA(0xd6) => store_addr_index!(Src::A, AbsY),
+        MovIndirectYA(0xd7) => program![
+            [Fetch(Sp)],
+            [Ptr(PtrBase::Sp), Read(Indirect, AddrL)],
+            [Read(Indirect1, AddrH), Io(1)],
+            [Read(AbsY, Discard)],
+            [Write(AbsY, Src::A)],
+        ],
+        MovDpX(0xd8) => store_dp!(Src::X),
+        MovDpYX(0xd9) => store_dp_index!(Src::X, DirectY),
+        MovDpYa(0xda) => program![
+            [Fetch(Dp)],
+            [Read(Direct, Discard)],
+            [Write(Direct, Src::A)],
+            [Write(Direct1, Src::Y)],
+        ],
+        MovDpXY(0xdb) => store_dp_index!(Src::Y, DirectX),
+        DecY(0xdc) => unary!(ModifyReg(ModifyReg::DecY)),
+        MovAY(0xdd) => unary!(Move(AY)),
+        CbneX(0xde) => program![[
+            Fetch(Dp),
+            Io(1),
+            Read(DirectX, Wr),
+            Fetch(Rd),
+            Io(1),
+            Branch(ANeWr),
+        ]],
+        Daa(0xdf) => program![[Io(2), Ya(Daa)]],
+        Clrv(0xe0) => psw_op!(ClrV),
+        MovADp(0xe4) => load_dp!(A),
+        MovAAbs(0xe5) => load_addr!(A),
+        MovAAtX(0xe6) => program![[Io(1)], [Read(AtX, A)]],
+        MovAIndirectX(0xe7) => program![
+            [Fetch(DpX), Io(1)],
+            [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
+            [Read(Indirect1, AddrH)],
+            [Read(Abs, A)],
+        ],
+        MovAImm(0xe8) => program![[Fetch(A)]],
+        MovXAbs(0xe9) => program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, X)]],
+        Not1(0xea) => program![[
+            Fetch(AddrL),
+            Fetch(AddrH),
+            SplitBit,
+            Read(Abs, Rd),
+            BitUpdate(Not1),
+            Write(Abs, Src::Rd),
+        ]],
+        MovYDp(0xeb) => program![[Fetch(Sp)], [Read(DirectSp, Y)]],
+        MovYAbs(0xec) => program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, Y)]],
+        Notc(0xed) => psw_op_3!(NotC),
+        PopY(0xee) => pop!(Y),
+        Sleep(0xef) => program![[Io(2), Goto(PcDec)]],
+        Beq(0xf0) => branch!(Zero),
+        MovADpX(0xf4) => load_dp_index!(A, DirectSpX),
+        MovAAbsX(0xf5) => load_addr_index!(A, AbsX),
+        MovAAbsY(0xf6) => load_addr_index!(A, AbsY),
+        MovAIndirectY(0xf7) => program![
+            [Fetch(Dp), Io(1)],
+            [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
+            [Read(Indirect1, AddrH)],
+            [Read(AbsY, A)],
+        ],
+        MovXDp(0xf8) => program![[Fetch(Sp)], [Read(DirectSp, X)]],
+        MovXDpY(0xf9) => load_dp_index!(X, DirectSpY),
+        MovDpDp(0xfa) => program![
+            [Fetch(Sp)],
+            [Read(DirectSp, Rd)],
+            [Fetch(Dp)],
+            [Write(Direct, Src::Rd)],
+        ],
+        MovYDpX(0xfb) => load_dp_index!(Y, DirectSpX),
+        IncY(0xfc) => unary!(ModifyReg(ModifyReg::IncY)),
+        MovYA(0xfd) => unary!(Move(YA)),
+        DbnzY(0xfe) => program![[Fetch(Rd), Io(1), YDec, Io(1), Branch(YNonZero)]],
+        Stop(0xff) => program![[Io(2), Goto(PcDec)]],
+    }
+}
 
 /// Cycles executed per step call for an opcode: the fetch call carries the
 /// first step (tests).
 #[cfg(test)]
 pub(crate) fn opcode_steps(opcode: u8) -> Vec<usize> {
-    let mut steps: Vec<usize> = PROGRAMS[usize::from(opcode)]
-        .steps
-        .iter()
-        .map(|step| {
-            step.iter()
-                .map(|op| match op {
-                    Io(n) => usize::from(*n),
-                    Fetch(_) | Read(_, _) | Write(_, _) | Push(_) | Pop(_) => 1,
-                    _ => 0,
-                })
-                .sum::<usize>()
-        })
-        .collect();
+    let mut steps = PROGRAMS[usize::from(opcode)].cycles.to_vec();
     steps[0] += 1;
     steps
 }

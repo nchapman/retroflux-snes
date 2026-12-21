@@ -1,4 +1,4 @@
-use super::{PROGRAMS, Spc700, SpcBus, Timer, opcode_steps};
+use super::{Spc700, SpcBus, Timer, opcode_steps};
 use crate::apu::bus::PortTrace;
 
 #[test]
@@ -35,26 +35,69 @@ fn batched_timer_matches_single_cycles_across_target_and_enable_changes() {
     }
 }
 
-// Interpret one original micro-program step at a time, independent of the
-// generated handlers' control flow. Synchronize timers after every access.
-fn interpret(cpu: &mut Spc700, bus: &mut SpcBus, cycles: i64) {
-    cpu.clock -= cycles;
-    while cpu.clock < 0 {
-        if cpu.step == 0 {
-            cpu.tick(bus, 1);
-            cpu.opcode = bus.read(cpu.pc);
-            cpu.pc = cpu.pc.wrapping_add(1);
-            bus.sync_timers();
+// A one-cycle budget forces suspension at every step boundary and excludes
+// polling-loop folding. Both schedules use the same instruction handlers.
+fn run_single_cycles(cpu: &mut Spc700, bus: &mut SpcBus, cycles: i64) {
+    for _ in 0..cycles {
+        cpu.run(1, bus);
+    }
+}
+
+fn instruction_signature(row: u8) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |byte: u8| hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    for low in 0..16 {
+        let opcode = row << 4 | low;
+        let steps = opcode_steps(opcode);
+        for &cycles in &steps {
+            mix(cycles as u8);
         }
-        let steps = PROGRAMS[usize::from(cpu.opcode)].steps;
-        for &op in steps[usize::from(cpu.step)] {
-            cpu.execute(op, bus);
-            bus.sync_timers();
+        for operand in [0x24, 0xf4] {
+            let (mut cpu, mut bus) = fixture(opcode, operand);
+            for (i, x) in bus.ram[..0xf0].iter_mut().enumerate() {
+                *x = (i as u8).wrapping_mul(37);
+            }
+            cpu.run(steps.iter().sum::<usize>() as i64, &mut bus);
+            for byte in [cpu.a, cpu.x, cpu.y, cpu.sp, cpu.psw, cpu.step] {
+                mix(byte);
+            }
+            for byte in cpu
+                .pc
+                .to_le_bytes()
+                .into_iter()
+                .chain(bus.ram.iter().copied())
+            {
+                mix(byte);
+            }
         }
-        cpu.step += 1;
-        if usize::from(cpu.step) == steps.len() {
-            cpu.step = 0;
-        }
+    }
+    hash
+}
+
+// Captured from the positional table at 0bbe1f6. Each row covers sixteen
+// instructions, including step timing, registers and RAM after execution.
+#[test]
+fn instruction_rows_match_frozen_effects() {
+    let expected = [
+        0x6752_e20a_8790_b494,
+        0xfd25_4e74_4d18_c875,
+        0xbd1e_d452_e7c0_3ffa,
+        0x4df9_4702_30a5_9204,
+        0x18cf_78ba_7871_a59d,
+        0xe497_b357_6b52_1a96,
+        0x8a0c_6c6e_3ab9_5b0c,
+        0x70f0_5106_849b_b040,
+        0x5064_bf02_70dc_dfad,
+        0x102c_21ae_f887_b164,
+        0x20b4_1e30_b77c_bb66,
+        0x4379_b014_53a6_6a9c,
+        0x036f_fafd_b2c8_841f,
+        0x9dc3_98ce_f7fa_d3ce,
+        0x24a6_a9de_1f2f_2483,
+        0x2083_d27d_3238_a036,
+    ];
+    for (row, signature) in expected.into_iter().enumerate() {
+        assert_eq!(instruction_signature(row as u8), signature, "row {row:x}");
     }
 }
 
@@ -77,17 +120,26 @@ fn fixture(opcode: u8, operand: u8) -> (Spc700, SpcBus) {
 }
 
 #[test]
-fn opcode_handlers_match_interpreter_at_every_deadline() {
+fn opcode_handlers_resume_at_every_deadline() {
     for opcode in 0..=255 {
-        let length = opcode_steps(opcode).iter().sum::<usize>() as i64;
+        let steps = opcode_steps(opcode);
+        let length = steps.iter().sum::<usize>() as i64;
+        let mut past_end = Spc700::new();
+        past_end.opcode = opcode;
+        past_end.step = steps.len() as u8;
+        assert!(
+            !past_end.valid(),
+            "opcode {opcode:02x} accepted past last step"
+        );
         for operand in [0xf4, 0xff] {
             for split in 1..=length {
                 let (mut fast, mut bus) = fixture(opcode, operand);
                 let (mut slow, mut other) = fixture(opcode, operand);
                 for cycles in [split, length - split] {
                     fast.run(cycles, &mut bus);
-                    interpret(&mut slow, &mut other, cycles);
+                    run_single_cycles(&mut slow, &mut other, cycles);
                     assert_eq!(fast, slow, "opcode {opcode:02x}, split {split}");
+                    assert!(fast.valid(), "opcode {opcode:02x}, split {split}");
                     assert_eq!(bus.now, other.now);
                     assert_eq!(bus.dsp_clock, other.dsp_clock);
                     assert_eq!(bus.timers, other.timers);
@@ -97,7 +149,98 @@ fn opcode_handlers_match_interpreter_at_every_deadline() {
                     );
                     assert!(bus.ram == other.ram, "opcode {opcode:02x}, split {split}");
                 }
+                assert_eq!(fast.step, 0, "opcode {opcode:02x}, split {split}");
             }
+        }
+    }
+}
+
+#[test]
+fn table_calls_select_descending_vectors_and_push_the_next_pc() {
+    for vector in 0..16 {
+        let (mut cpu, mut bus) = fixture(vector << 4 | 1, 0);
+        let address = 0xffde - 2 * usize::from(vector);
+        bus.ram[address..address + 2].copy_from_slice(&[0x34, 0x12]);
+        cpu.run(8, &mut bus);
+        assert_eq!((cpu.pc, cpu.sp, cpu.clock), (0x1234, 0xed, 0));
+        assert_eq!(bus.ram[0x1ee..=0x1ef], [1, 2]);
+    }
+}
+
+#[test]
+fn direct_page_pairs_read_source_first_and_compare_never_writes() {
+    for (opcode, result) in [
+        (0x09, Some(0xb7)), // OR
+        (0x29, Some(0x11)), // AND
+        (0x49, Some(0xa6)), // EOR
+        (0x69, None),       // CMP
+        (0x89, Some(0xc8)), // ADC with carry clear
+        (0xa9, Some(0x59)), // SBC with borrow
+    ] {
+        let (mut cpu, mut bus) = fixture(opcode, 0xf4);
+        bus.ram[0x202] = 0xf5;
+        cpu.run(1, &mut bus);
+        assert_eq!((cpu.pc, cpu.clock, cpu.step), (0x203, 5, 0));
+        let mut events = vec![(16, false, 0xf4, 0x37), (18, false, 0xf5, 0x91)];
+        if let Some(value) = result {
+            events.push((19, true, 0xf5, value));
+        } else {
+            assert_eq!(cpu.psw, super::C);
+        }
+        assert_eq!(bus.trace.unwrap().events, events, "opcode {opcode:02x}");
+    }
+}
+
+#[test]
+fn compare_immediate_and_xy_idle_in_place_of_the_write() {
+    for opcode in [0x78, 0x79] {
+        let (mut cpu, mut bus) = fixture(opcode, 0x37);
+        cpu.x = 0xf5;
+        cpu.y = 0xf4;
+        bus.ram[0x202] = 0xf5;
+        cpu.run(5, &mut bus);
+        assert_eq!((cpu.psw, cpu.clock), (super::C, 0));
+        let reads = [(16, false, 0xf4, 0x37), (17, false, 0xf5, 0x91)];
+        let start = usize::from(opcode == 0x78);
+        assert_eq!(bus.trace.unwrap().events, reads[start..]);
+    }
+}
+
+#[test]
+fn direct_page_copy_latches_source_before_fetching_destination() {
+    let (mut cpu, mut bus) = fixture(0xfa, 0xf4);
+    cpu.run(2, &mut bus);
+    assert_eq!((cpu.pc, cpu.step), (0x202, 1));
+    assert!(bus.trace.as_ref().unwrap().events.is_empty());
+    cpu.run(1, &mut bus);
+    bus.cpu_ports[0] = 0;
+    bus.ram[0x202] = 0xf5;
+    cpu.run(1, &mut bus);
+    assert_eq!((cpu.pc, cpu.step), (0x203, 3));
+    bus.ram[0x202] = 0;
+    cpu.run(1, &mut bus);
+    assert_eq!(
+        bus.trace.unwrap().events,
+        [(16, false, 0xf4, 0x37), (18, true, 0xf5, 0x37)]
+    );
+}
+
+#[test]
+fn direct_bit_selectors_and_polarity_cover_both_ends_of_the_byte() {
+    for bit in 0..8 {
+        let mask = 1 << bit;
+        for (base, input, output) in [(0x02, 0, mask), (0x12, 0xff, !mask)] {
+            let (mut cpu, mut bus) = fixture(base | bit << 5, 0x20);
+            bus.ram[0x20] = input;
+            cpu.run(4, &mut bus);
+            assert_eq!(bus.ram[0x20], output);
+        }
+        for (base, input) in [(0x03, mask), (0x13, !mask)] {
+            let (mut cpu, mut bus) = fixture(base | bit << 5, 0x20);
+            bus.ram[0x20] = input;
+            bus.ram[0x202] = 0xfd;
+            cpu.run(5, &mut bus);
+            assert_eq!((cpu.pc, cpu.clock), (0x200, 2));
         }
     }
 }
@@ -121,7 +264,7 @@ fn timer_sync_precedes_mmio_side_effects_even_across_dsp_catch_up() {
 }
 
 #[test]
-fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
+fn mixed_mmio_deadlines_match_single_cycles() {
     use crate::state::Field;
     use retroflux_state::Writer;
 
@@ -151,7 +294,7 @@ fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
             b.cpu_ports[0] = (seed >> 12) as u8 & 7;
         }
         fast.run(cycles, &mut bus);
-        interpret(&mut slow, &mut other, cycles);
+        run_single_cycles(&mut slow, &mut other, cycles);
         assert_eq!(fast, slow, "slice {slice}");
         assert_eq!(bus.now, other.now);
         assert_eq!(
@@ -167,7 +310,7 @@ fn generated_handlers_match_interpreter_across_mixed_mmio_deadlines() {
 }
 
 #[test]
-fn timer_polling_matches_interpreter_at_every_deadline() {
+fn timer_polling_matches_single_cycles_at_every_deadline() {
     for code in [&[0xe4, 0xff, 0xf0, 0xfc][..], &[0xec, 0xfd, 0, 0xf0, 0xfb]] {
         for (enabled, target) in [(0, 0), (5, 1), (5, 4), (5, 0)] {
             let setup = || {
@@ -182,7 +325,7 @@ fn timer_polling_matches_interpreter_at_every_deadline() {
                 let (mut fast, mut bus) = setup();
                 let (mut slow, mut other) = setup();
                 fast.run(cycles, &mut bus);
-                interpret(&mut slow, &mut other, cycles);
+                run_single_cycles(&mut slow, &mut other, cycles);
                 assert_eq!(fast, slow, "cycles {cycles}, target {target}");
                 assert_eq!(bus.now, other.now);
                 assert_eq!(bus.dsp_clock, other.dsp_clock);
