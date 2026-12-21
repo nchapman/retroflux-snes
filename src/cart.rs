@@ -448,6 +448,8 @@ impl Header {
     fn reject_boards(&self) -> Result<(), CartError> {
         let id = (u16::from(self.chip) << 8) | u16::from(self.map_mode);
         let name = match id {
+            // Map mode and maker distinguish DSP variants, all unsupported.
+            0x0300..=0x03ff | 0x0500..=0x05ff => "DSP",
             0x5535 => "S-RTC",
             0xf53a | 0xf93a => "SPC7110",
             0x2530 => "OBC1",
@@ -517,6 +519,27 @@ mod tests {
         let cart = Cartridge::load(&rom).unwrap();
         assert_eq!(cart.layout(), Layout::HiRom);
         assert!(!cart.pal());
+    }
+
+    #[test]
+    fn dsp_types_are_refused_for_slow_and_fast_lorom_and_hirom() {
+        for mode in [0x20, 0x21, 0x30, 0x31] {
+            let base = if mode & 1 == 0 { 0x7fc0 } else { 0xffc0 };
+            let mut rom = image(0x2_0000);
+            let h = &mut rom[base..];
+            h[..21].fill(b' ');
+            h[0x15] = mode;
+            h[0x17] = 7;
+            h[0x1e..0x20].fill(0xff);
+            h[0x3d] = 0x80;
+            for chip in [0x03, 0x05] {
+                rom[base + 0x16] = chip;
+                assert!(
+                    matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == "DSP"),
+                    "mode {mode:#x}, type {chip:#x}"
+                );
+            }
+        }
     }
 
     #[test]
