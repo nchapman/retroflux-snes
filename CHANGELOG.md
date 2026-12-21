@@ -1,5 +1,12 @@
 # Retroflux SNES changelog
 
+## 0.2.0-rc.1 — unreleased
+
+- Preserve the accepted raster if a host rejects a width change and retry
+  on later frames. Reject unsupported DSP cartridge types explicitly.
+- Reject invalid snapshots without ending the native or exported session.
+  Use standard NTSC cartridges; PAL and enhancement chips remain unqualified.
+
 ## 0.1.0 — 2026-12-19
 
 - Native Super Nintendo Entertainment System core and libretro export, with battery saves
