@@ -10,6 +10,7 @@ mod tests;
 #[cfg(not(feature = "trace"))]
 mod wait;
 
+use self::ops_implied::Interrupt;
 use crate::bus::Wrap;
 use crate::system::System;
 
@@ -100,9 +101,9 @@ impl Cpu {
         }
     }
 
-    /// Restart from the reset vector as the front panel reset does: the
-    /// general registers keep their values, the stack pointer drops by
-    /// three and emulation mode is entered.
+    /// Restart from the reset vector as the front panel reset does:
+    /// preserve A and the low index bytes, drop S by three in page one
+    /// and enter emulation mode.
     pub(crate) fn soft_reset(&mut self, sys: &mut System) {
         self.waiting_for_interrupt = false;
         self.halted = false;
@@ -110,7 +111,16 @@ impl Cpu {
         sys.clock.nmi_pending = false;
         sys.cpu_irq_changing = 0;
         sys.cpu_mem_speed = crate::bus::SLOW;
-        self.soft_reset_common(sys);
+
+        self.pb = 0;
+        self.dp = 0;
+        self.db = 0;
+        self.sp = self.sp.wrapping_sub(3);
+        self.p = IRQ_DISABLE;
+        self.set_emulation(true);
+        let pc = sys.read_word(0x00fffc, Wrap::None);
+        sys.open_bus = (pc >> 8) as u8;
+        self.set_pc_base(sys, u32::from(pc));
     }
 
     /// Power-on register state, then the reset vector.
@@ -120,19 +130,6 @@ impl Cpu {
         self.y = 0;
         self.soft_reset(sys);
         self.sp = 0x01ff;
-        self.p = IRQ_DISABLE | MEMORY | INDEX;
-    }
-
-    fn soft_reset_common(&mut self, sys: &mut System) {
-        self.pb = 0;
-        self.dp = 0;
-        self.db = 0;
-        self.sp = self.sp & 0xff00 | self.sp.wrapping_sub(3) & 0xff;
-        self.p = IRQ_DISABLE | MEMORY | INDEX;
-        self.e = true;
-        let pc = sys.read_word(0x00fffc, Wrap::None);
-        sys.open_bus = (pc >> 8) as u8;
-        self.set_pc_base(sys, u32::from(pc));
     }
 
     /// True while accumulator and memory operands are 8-bit (M set).
@@ -183,8 +180,21 @@ impl Cpu {
         sys.cpu_pc_window = sys.pc_window(address);
     }
 
-    /// Apply the emulation-mode rules that follow a status load.
-    pub(crate) fn after_status_load(&mut self) {
+    /// Reset and XCE can change E. Loading P alone cannot change S.
+    fn set_emulation(&mut self, enabled: bool) {
+        self.e = enabled;
+        if enabled {
+            self.sp = 0x0100 | (self.sp & 0xff);
+        }
+        self.after_status_load();
+    }
+
+    /// E forces both widths narrow. X discards the high index bytes,
+    /// whereas M only hides the high accumulator byte.
+    fn after_status_load(&mut self) {
+        if self.e {
+            self.p |= MEMORY | INDEX;
+        }
         if self.ix() {
             self.x &= 0xff;
             self.y &= 0xff;
@@ -280,7 +290,9 @@ impl Cpu {
     #[inline]
     pub(crate) fn run(&mut self, sys: &mut System, budget: u64) {
         let start = sys.clock.absolute;
-        loop {
+        // STP permits no further interrupt entry before reset. WAI, in
+        // contrast, still polls at every (possibly batched) boundary.
+        while !self.halted {
             if sys.clock.irq_line
                 || sys.clock.cycles >= sys.clock.next_irq_timer
                 || sys.clock.nmi_pending
@@ -288,7 +300,7 @@ impl Cpu {
             {
                 self.poll_interrupts(sys);
             }
-            if sys.clock.frame_end || self.halted || sys.clock.absolute - start >= budget {
+            if sys.clock.frame_end || sys.clock.absolute - start >= budget {
                 break;
             }
             #[cfg(any(not(feature = "trace"), feature = "profile"))]
@@ -559,7 +571,7 @@ impl Cpu {
             sys.clock.nmi_trigger_pos = crate::clock::NO_NMI;
             self.wake(sys);
             self.check_irq_change(sys);
-            ops_implied::interrupt(self, sys, true);
+            ops_implied::interrupt(self, sys, Interrupt::Nmi);
         }
         if sys.clock.cycles >= sys.clock.next_irq_timer {
             sys.update_irq_positions(false);
@@ -567,12 +579,23 @@ impl Cpu {
         }
         if sys.clock.irq_line {
             self.wake(sys);
+            // Sample the old I bit, but stack the value after CLI/SEI.
             if self.p & IRQ_DISABLE == 0 {
                 self.check_irq_change(sys);
-                ops_implied::interrupt(self, sys, false);
+                ops_implied::interrupt(self, sys, Interrupt::Irq);
             }
         }
         self.check_irq_change(sys);
+    }
+
+    /// A repeating instruction must fetch its opcode again, even if
+    /// fetch_uncached already installed the fallthrough mapping.
+    fn repeat_instruction(&mut self, sys: &mut System, length: u16) {
+        let next = self.pc;
+        self.pc = next.wrapping_sub(length);
+        if (next ^ self.pc) & 0xf000 != 0 {
+            self.set_pc_base(sys, u32::from(self.pb) << 16 | u32::from(self.pc));
+        }
     }
 
     /// Leave WAI: the program counter is restored and the wake-up cycles
@@ -583,6 +606,9 @@ impl Cpu {
         }
         self.waiting_for_interrupt = false;
         self.pc = self.pc.wrapping_add(1);
+        if self.pc & 0xfff == 0 {
+            self.set_pc_base(sys, u32::from(self.pb) << 16 | u32::from(self.pc));
+        }
         sys.tick(12 + 2);
     }
 }

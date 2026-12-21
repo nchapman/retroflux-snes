@@ -1,7 +1,7 @@
 //! SPC700 processor: registers, timers and a micro-programmed instruction set.
 //!
-//! Every instruction is a table of steps, each step a list of micro-ops. A
-//! micro-op that touches the bus takes one cycle; the processor may only be
+//! Every instruction is a table of steps, each step a list of micro-ops.
+//! Each bus access takes one cycle; the processor may only be
 //! descheduled between steps. The step layout follows the reference (which
 //! bundles the opcode fetch with a varying number of operand accesses), so the
 //! processor runs ahead of its deadline by exactly as many cycles as the
@@ -174,14 +174,8 @@ enum YaOp {
 #[derive(Clone, Copy)]
 enum Cond {
     Always,
-    Negative,
-    NotNegative,
-    Zero,
-    NotZero,
-    Carry,
-    NotCarry,
-    Overflow,
-    NotOverflow,
+    FlagSet(u8),
+    FlagClear(u8),
     BitSet(u8),
     BitClr(u8),
     ANeWr,
@@ -195,7 +189,8 @@ enum Jump {
     ToRd,
     Pcall,
     Brk,
-    PcDec,
+    /// SLEEP and STOP retry the opcode on the next step, not a latched halt.
+    Refetch,
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +203,10 @@ enum Op {
     Write(Mode, Src),
     Push(Src),
     Pop(Dest),
+    /// The return address is the PC after all operands have been fetched.
+    PushPc,
+    /// Latch the return address before the final two idle cycles.
+    PopPc,
     /// ptr = base of an indirect address.
     Ptr(Mode),
     /// ptr = 0xffde - 2*n.
@@ -264,6 +263,7 @@ struct Program {
 const fn base_cycles(op: Op) -> usize {
     match op {
         Io(n) => n as usize,
+        PushPc | PopPc => 2,
         Fetch(_) | Read(_, _) | Write(_, _) | Push(_) | Pop(_) => 1,
         _ => 0,
     }
@@ -580,8 +580,7 @@ macro_rules! tcall {
             Read(Indirect, AddrL),
             Read(AbsolutePointerHigh, AddrH),
             Io(3),
-            Push(Src::PcH),
-            Push(Src::PcL),
+            PushPc,
             Goto(ToAddr),
         ]]
     };
@@ -778,6 +777,15 @@ impl Spc700 {
         u16::from(self.y) << 8 | u16::from(self.a)
     }
 
+    /// Opcode and operand fetches both advance PC before the timed read.
+    #[inline]
+    fn fetch(&mut self, bus: &mut SpcBus) -> u8 {
+        let pc = self.pc;
+        self.pc = pc.wrapping_add(1);
+        self.tick(bus, 1);
+        bus.read(pc)
+    }
+
     /// Fetch or resume an opcode and execute through its next deadline.
     fn step(&mut self, bus: &mut SpcBus) {
         if self.step >= boot::READY || (self.step == 0 && self.pc == boot::ENTRY && bus.ipl_enable)
@@ -786,10 +794,9 @@ impl Spc700 {
             return;
         }
         if self.step == 0 {
+            #[cfg(feature = "trace")]
             let pc = self.pc;
-            self.pc = pc.wrapping_add(1);
-            self.tick(bus, 1);
-            self.opcode = bus.read(pc);
+            self.opcode = self.fetch(bus);
             #[cfg(feature = "profile")]
             crate::profile::spc_opcode(self.opcode, 1);
             #[cfg(feature = "trace")]
@@ -804,13 +811,7 @@ impl Spc700 {
         // generated handlers, including their normal suspension points.
         match self.opcode {
             0xe4 => (PROGRAMS[0xe4].run)(self, bus),
-            0xf0 => {
-                (PROGRAMS[0xf0].run)(self, bus);
-                #[cfg(not(feature = "trace"))]
-                if self.clock <= -7 && self.psw & Z != 0 && matches!(self.rd, 0xfb | 0xfc) {
-                    self.poll_timer(bus);
-                }
-            }
+            0xf0 => (PROGRAMS[0xf0].run)(self, bus),
             0xd0 => (PROGRAMS[0xd0].run)(self, bus),
             opcode => (PROGRAMS[usize::from(opcode)].run)(self, bus),
         }
@@ -825,9 +826,25 @@ impl Spc700 {
             return;
         }
         let code = &bus.ram[usize::from(self.pc)..];
-        let (opcode, address, period) = match code[..5] {
-            [0xe4, d @ 0xfd..=0xff, 0xf0, 0xfc, _] if self.psw & P == 0 => (0xe4, d, 7),
-            [0xec, d @ 0xfd..=0xff, 0, 0xf0, 0xfb] => (0xec, d, 8),
+        // Only fold a fixed point: the normal handlers must have left the
+        // register, flags and operand latches exactly as another lap would.
+        // Entering at BEQ with stale state therefore executes a real MOV first.
+        #[cfg(feature = "profile")]
+        let opcode = code[0];
+        let (address, period) = match code[..5] {
+            [0xe4, d @ 0xfd..=0xff, 0xf0, 0xfc, _]
+                if self.psw & (P | N) == 0 && self.a == 0 && self.dp == d && self.rd == 0xfc =>
+            {
+                (d, 7)
+            }
+            [0xec, d @ 0xfd..=0xff, 0, 0xf0, 0xfb]
+                if self.psw & N == 0
+                    && self.y == 0
+                    && self.addr == u16::from(d)
+                    && self.rd == 0xfb =>
+            {
+                (d, 8)
+            }
             _ => return,
         };
         bus.sync_timers();
@@ -847,18 +864,7 @@ impl Spc700 {
         if iterations == 0 {
             return;
         }
-        // The final BEQ restores PC, opcode and step. Preserve the
-        // MOV operand and the branch displacement in the scratch latches.
-        if opcode == 0xe4 {
-            self.dp = address;
-            self.a = 0;
-            self.rd = 0xfc;
-        } else {
-            self.addr = u16::from(address);
-            self.y = 0;
-            self.rd = 0xfb;
-        }
-        self.set_nz(0u8);
+        // No CPU state to synthesize: only time and counters advance.
         #[cfg(feature = "profile")]
         {
             use crate::profile::{self, SpcFolded, SpcMovAbs, SpcMovDp, SpcRead, SpcTimer};
@@ -1216,14 +1222,8 @@ impl Spc700 {
     fn branch(&mut self, bus: &mut SpcBus, cond: Cond) {
         let taken = match cond {
             Always => true,
-            Negative => self.psw & N != 0,
-            NotNegative => self.psw & N == 0,
-            Zero => self.psw & Z != 0,
-            NotZero => self.psw & Z == 0,
-            Carry => self.psw & C != 0,
-            NotCarry => self.psw & C == 0,
-            Overflow => self.psw & V != 0,
-            NotOverflow => self.psw & V == 0,
+            FlagSet(mask) => self.psw & mask != 0,
+            FlagClear(mask) => self.psw & mask == 0,
             BitSet(bit) => self.wr & (1 << bit) != 0,
             BitClr(bit) => self.wr & (1 << bit) == 0,
             ANeWr => self.a != self.wr,
@@ -1232,22 +1232,30 @@ impl Spc700 {
         };
         if taken {
             self.tick(bus, 2);
-            let offset = self.rd as u8 as i8 as i32 as u16;
-            self.pc = self.pc.wrapping_add(offset);
+            let offset = self.rd as i8;
+            self.pc = self.pc.wrapping_add_signed(i16::from(offset));
             #[cfg(feature = "profile")]
             if !matches!(cond, Always) {
-                self.profile_backedge(bus, offset);
+                self.profile_backedge(bus, cond, offset);
+            }
+            #[cfg(not(feature = "trace"))]
+            if matches!(cond, FlagSet(Z)) && self.clock <= -7 && matches!(offset, -5 | -4) {
+                self.poll_timer(bus);
             }
         }
     }
 
     #[cfg(feature = "profile")]
-    fn profile_backedge(&self, bus: &SpcBus, offset: u16) {
+    fn profile_backedge(&self, bus: &SpcBus, cond: Cond, offset: i8) {
         use crate::profile::*;
 
-        let flags = self.opcode & 0x1f == 0x10;
-        let length = if flags || self.opcode == 0xfe { 2 } else { 3 };
-        let distance = -i32::from(offset as i16);
+        let flags = matches!(cond, FlagSet(_) | FlagClear(_));
+        let length = if flags || matches!(cond, YNonZero) {
+            2
+        } else {
+            3
+        };
+        let distance = -i32::from(offset);
         if distance <= length {
             return;
         }
@@ -1292,7 +1300,7 @@ impl Spc700 {
                 self.psw |= B;
                 self.psw &= !I;
             }
-            PcDec => self.pc = self.pc.wrapping_sub(1),
+            Refetch => self.pc = self.pc.wrapping_sub(1),
         }
     }
 
@@ -1301,16 +1309,21 @@ impl Spc700 {
         match op {
             Io(n) => self.tick(bus, n),
             Fetch(dest) => {
-                let pc = self.pc;
-                self.pc = pc.wrapping_add(1);
-                self.tick(bus, 1);
-                let value = bus.read(pc);
+                let value = self.fetch(bus);
                 self.store(dest, value);
             }
             Read(mode, dest) => self.read(bus, mode, dest),
             Write(mode, src) => self.write(bus, mode, src),
             Push(src) => self.push(bus, src),
             Pop(dest) => self.pop(bus, dest),
+            PushPc => {
+                self.push(bus, Src::PcH);
+                self.push(bus, Src::PcL);
+            }
+            PopPc => {
+                self.pop(bus, Rd);
+                self.pop(bus, RdH);
+            }
             Ptr(mode) => self.ptr = self.address(mode),
             Vect(n) => self.ptr = 0xffde - u16::from(n) * 2,
             SplitBit => {
@@ -1466,12 +1479,11 @@ const fn decode(opcode: u8) -> Program {
             Read(Indirect, AddrL),
             Read(AbsolutePointerHigh, AddrH),
             Io(2),
-            Push(Src::PcH),
-            Push(Src::PcL),
+            PushPc,
             Push(Src::Psw),
             Goto(Brk),
         ]],
-        Bpl(0x10) => branch!(NotNegative),
+        Bpl(0x10) => branch!(FlagClear(N)),
         Decw(0x1a) => rmw_word!(-1),
         AslDpX(0x1b) => rmw_dp_x!(Modify::Asl),
         AslA(0x1c) => unary!(ModifyA(Modify::Asl)),
@@ -1498,20 +1510,13 @@ const fn decode(opcode: u8) -> Program {
         PushA(0x2d) => push!(Src::A),
         Cbne(0x2e) => branch_bit!(ANeWr),
         Bra(0x2f) => branch!(Always),
-        Bmi(0x30) => branch!(Negative),
+        Bmi(0x30) => branch!(FlagSet(N)),
         Incw(0x3a) => rmw_word!(1),
         RolDpX(0x3b) => rmw_dp_x!(Modify::Rol),
         RolA(0x3c) => unary!(ModifyA(Modify::Rol)),
         IncX(0x3d) => unary!(ModifyX(Modify::Inc)),
         CmpXDp(0x3e) => program![[Fetch(Dp), Read(Direct, Rd), AluWith(Cmp, Target::X)]],
-        Call(0x3f) => program![[
-            Fetch(AddrL),
-            Fetch(AddrH),
-            Io(3),
-            Push(Src::PcH),
-            Push(Src::PcL),
-            Goto(ToAddr),
-        ]],
+        Call(0x3f) => program![[Fetch(AddrL), Fetch(AddrH), Io(3), PushPc, Goto(ToAddr)]],
         Setp(0x40) => psw_op!(SetP),
         And1(0x4a) => bit_op!(And1),
         LsrDp(0x4b) => rmw_dp!(Modify::Lsr),
@@ -1525,14 +1530,8 @@ const fn decode(opcode: u8) -> Program {
             RdAndNotA,
             Write(Abs, Src::Rd),
         ]],
-        Pcall(0x4f) => program![[
-            Fetch(Rd),
-            Io(2),
-            Push(Src::PcH),
-            Push(Src::PcL),
-            Goto(Pcall),
-        ]],
-        Bvc(0x50) => branch!(NotOverflow),
+        Pcall(0x4f) => program![[Fetch(Rd), Io(2), PushPc, Goto(Pcall)]],
+        Bvc(0x50) => branch!(FlagClear(V)),
         Cmpw(0x5a) => program![[Fetch(Dp), Read(Direct, Rd), Read(DirectHigh, RdH), Ya(Cmpw)]],
         LsrDpX(0x5b) => rmw_dp_x!(Modify::Lsr),
         LsrA(0x5c) => unary!(ModifyA(Modify::Lsr)),
@@ -1557,8 +1556,8 @@ const fn decode(opcode: u8) -> Program {
             Fetch(Rd),
             Branch(WrNonZero),
         ]],
-        Ret(0x6f) => program![[Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]],
-        Bvs(0x70) => branch!(Overflow),
+        Ret(0x6f) => program![[PopPc, Io(2), Goto(ToRd)]],
+        Bvs(0x70) => branch!(FlagSet(V)),
         Addw(0x7a) => program![[
             Fetch(Dp),
             Read(Direct, Rd),
@@ -1570,7 +1569,7 @@ const fn decode(opcode: u8) -> Program {
         RorA(0x7c) => unary!(ModifyA(Modify::Ror)),
         MovAX(0x7d) => unary!(Move(AX)),
         CmpYDp(0x7e) => program![[Fetch(Dp)], [Read(Direct, Rd), AluWith(Cmp, Target::Y)]],
-        Reti(0x7f) => program![[Pop(Psw), Pop(Rd), Pop(RdH), Io(2), Goto(ToRd)]],
+        Reti(0x7f) => program![[Pop(Psw), PopPc, Io(2), Goto(ToRd)]],
         Setc(0x80) => psw_op!(SetC),
         Eor1(0x8a) => bit_op_io!(Eor1),
         DecDp(0x8b) => rmw_dp!(Modify::Dec),
@@ -1582,7 +1581,7 @@ const fn decode(opcode: u8) -> Program {
             [Read(Direct, Discard)],
             [Write(Direct, Src::Rd)],
         ],
-        Bcc(0x90) => branch!(NotCarry),
+        Bcc(0x90) => branch!(FlagClear(C)),
         Subw(0x9a) => program![[
             Fetch(Dp),
             Read(Direct, Rd),
@@ -1605,7 +1604,7 @@ const fn decode(opcode: u8) -> Program {
         CmpYImm(0xad) => program![[Fetch(Rd), AluWith(Cmp, Target::Y)]],
         PopA(0xae) => pop!(A),
         MovPostIncA(0xaf) => program![[Io(2)], [Write(AtXPostInc, Src::A)]],
-        Bcs(0xb0) => branch!(Carry),
+        Bcs(0xb0) => branch!(FlagSet(C)),
         MovYaDp(0xba) => program![
             [Fetch(SourceDp)],
             [Read(Source, A), Io(1)],
@@ -1639,7 +1638,7 @@ const fn decode(opcode: u8) -> Program {
         MovXImm(0xcd) => program![[Fetch(X)]],
         PopX(0xce) => pop!(X),
         Mul(0xcf) => program![[Io(8), Ya(Mul)]],
-        Bne(0xd0) => branch!(NotZero),
+        Bne(0xd0) => branch!(FlagClear(Z)),
         MovDpXA(0xd4) => store_dp_index!(Src::A, DirectX),
         MovAbsXA(0xd5) => store_addr_index!(Src::A, AbsX),
         MovAbsYA(0xd6) => store_addr_index!(Src::A, AbsY),
@@ -1689,8 +1688,8 @@ const fn decode(opcode: u8) -> Program {
         MovYAbs(0xec) => program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, Y)]],
         Notc(0xed) => psw_op_3!(NotC),
         PopY(0xee) => pop!(Y),
-        Sleep(0xef) => program![[Io(2), Goto(PcDec)]],
-        Beq(0xf0) => branch!(Zero),
+        Sleep(0xef) => program![[Io(2), Goto(Refetch)]],
+        Beq(0xf0) => branch!(FlagSet(Z)),
         MovADpX(0xf4) => load_dp_index!(A, SourceX),
         MovAAbsX(0xf5) => load_addr_index!(A, AbsX),
         MovAAbsY(0xf6) => load_addr_index!(A, AbsY),
@@ -1707,7 +1706,7 @@ const fn decode(opcode: u8) -> Program {
         IncY(0xfc) => unary!(ModifyY(Modify::Inc)),
         MovYA(0xfd) => unary!(Move(YA)),
         DbnzY(0xfe) => program![[Fetch(Rd), Io(1), YDec, Io(1), Branch(YNonZero)]],
-        Stop(0xff) => program![[Io(2), Goto(PcDec)]],
+        Stop(0xff) => program![[Io(2), Goto(Refetch)]],
     }
 }
 

@@ -9,9 +9,10 @@ use super::ops::{
     acc_shift, acc_step, adc, and, asl, bit_immediate, cmp_a, cmp_x, cmp_y, eor, lda, ldx, ldy,
     lsr, ora, rol, ror, sbc,
 };
-use super::{Access, Cpu, DECIMAL, INDEX, IRQ_CLEAR, IRQ_DISABLE, IRQ_SET, MEMORY, ZERO};
+use super::{Access, Cpu, DECIMAL, IRQ_CLEAR, IRQ_DISABLE, IRQ_SET, ZERO};
 use crate::bus::Wrap;
 use crate::system::System;
+use retroflux_cpu::add_in_page;
 
 /// Fetch an immediate operand at the memory width.
 #[inline(always)]
@@ -240,9 +241,6 @@ pub(super) fn rep(cpu: &mut Cpu, sys: &mut System) {
     let clear = addr::immediate8(cpu, sys, Access::Read);
     cpu.p &= !clear;
     sys.tick(6);
-    if cpu.e {
-        cpu.p |= MEMORY | INDEX;
-    }
     cpu.after_status_load();
 }
 
@@ -250,9 +248,6 @@ pub(super) fn sep(cpu: &mut Cpu, sys: &mut System) {
     let set = addr::immediate8(cpu, sys, Access::Read);
     cpu.p |= set;
     sys.tick(6);
-    if cpu.e {
-        cpu.p |= MEMORY | INDEX;
-    }
     cpu.after_status_load();
 }
 
@@ -260,12 +255,7 @@ pub(super) fn xce(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(6);
     let old_carry = cpu.carry();
     cpu.set_carry(cpu.e);
-    cpu.e = old_carry;
-    if cpu.e {
-        cpu.p |= MEMORY | INDEX;
-        cpu.sp = (cpu.sp & 0x00ff) | 0x0100;
-    }
-    cpu.after_status_load();
+    cpu.set_emulation(old_carry);
 }
 
 pub(super) fn xba(cpu: &mut Cpu, sys: &mut System) {
@@ -298,11 +288,7 @@ pub(super) fn plp(cpu: &mut Cpu, sys: &mut System) {
         cpu.pull_byte(sys)
     };
     sys.open_bus = cpu.p;
-    if cpu.e {
-        cpu.p |= MEMORY | INDEX;
-    } else {
-        cpu.after_status_load();
-    }
+    cpu.after_status_load();
 }
 
 pub(super) fn pha(cpu: &mut Cpu, sys: &mut System) {
@@ -605,80 +591,71 @@ pub(super) fn rtl(cpu: &mut Cpu, sys: &mut System) {
 
 pub(super) fn rti(cpu: &mut Cpu, sys: &mut System) {
     sys.tick(12);
-    if cpu.e {
+    let pc = if cpu.e {
         cpu.p = cpu.pull_byte_emu(sys);
-        cpu.p |= MEMORY | INDEX;
         let pc = cpu.pull_word_emu(sys);
         sys.open_bus = (pc >> 8) as u8;
-        cpu.set_pc_base(sys, u32::from(cpu.pb) << 16 | u32::from(pc));
-        return;
-    }
-    cpu.p = cpu.pull_byte(sys);
-    let pc = cpu.pull_word(sys);
-    cpu.pb = cpu.pull_byte(sys);
-    sys.open_bus = cpu.pb;
+        pc
+    } else {
+        cpu.p = cpu.pull_byte(sys);
+        let pc = cpu.pull_word(sys);
+        cpu.pb = cpu.pull_byte(sys);
+        sys.open_bus = cpu.pb;
+        pc
+    };
     cpu.set_pc_base(sys, u32::from(cpu.pb) << 16 | u32::from(pc));
     cpu.after_status_load();
 }
 
 /* Traps and interrupts ****************************************************/
 
+pub(super) enum Interrupt {
+    Brk,
+    Cop,
+    Irq,
+    Nmi,
+}
+
 pub(super) fn brk(cpu: &mut Cpu, sys: &mut System) {
-    trap(cpu, sys, 0xffe6, 0xfffe)
+    interrupt(cpu, sys, Interrupt::Brk)
 }
 pub(super) fn cop(cpu: &mut Cpu, sys: &mut System) {
-    trap(cpu, sys, 0xffe4, 0xfff4)
+    interrupt(cpu, sys, Interrupt::Cop)
 }
 
-fn trap(cpu: &mut Cpu, sys: &mut System, native_vector: u16, emu_vector: u16) {
-    sys.tick(sys.cpu_mem_speed);
-    if cpu.e {
-        cpu.push_word_emu(sys, cpu.pc.wrapping_add(1));
-        cpu.push_byte_emu(sys, cpu.p);
-        sys.open_bus = cpu.p;
-        cpu.p = (cpu.p & !DECIMAL) | IRQ_DISABLE;
-        let target = sys.read_word(u32::from(emu_vector), Wrap::None);
-        cpu.set_pc_base(sys, u32::from(target));
-    } else {
-        cpu.push_byte(sys, cpu.pb);
-        cpu.push_word(sys, cpu.pc.wrapping_add(1));
-        cpu.push_byte(sys, cpu.p);
-        sys.open_bus = cpu.p;
-        cpu.p = (cpu.p & !DECIMAL) | IRQ_DISABLE;
-        let target = sys.read_word(u32::from(native_vector), Wrap::None);
-        cpu.set_pc_base(sys, u32::from(target));
-    }
-    sys.open_bus = (cpu.pc >> 8) as u8;
-}
-
-/// Hardware interrupt entry (NMI or IRQ) at the current program counter.
-/// The vector is fetched from bank zero as an ordinary bus read.
-pub(crate) fn interrupt(cpu: &mut Cpu, sys: &mut System, nmi: bool) {
-    sys.tick(sys.cpu_mem_speed + 6);
-    let vector = match (cpu.e, nmi) {
-        (true, true) => 0xfffa,
-        (true, false) => 0xfffe,
-        (false, true) => 0xffea,
-        (false, false) => 0xffee,
+/// Software traps skip the signature byte; hardware entry charges a
+/// discarded fetch and an internal cycle without advancing the PC.
+#[cold]
+pub(super) fn interrupt(cpu: &mut Cpu, sys: &mut System, source: Interrupt) {
+    let pc = match source {
+        Interrupt::Brk | Interrupt::Cop => {
+            sys.tick(sys.cpu_mem_speed);
+            cpu.pc.wrapping_add(1)
+        }
+        Interrupt::Irq | Interrupt::Nmi => {
+            sys.tick(sys.cpu_mem_speed + 6);
+            cpu.pc
+        }
+    };
+    let vector = match (cpu.e, source) {
+        (true, Interrupt::Brk | Interrupt::Irq) => 0xfffe,
+        (true, Interrupt::Cop) => 0xfff4,
+        (true, Interrupt::Nmi) => 0xfffa,
+        (false, Interrupt::Brk) => 0xffe6,
+        (false, Interrupt::Cop) => 0xffe4,
+        (false, Interrupt::Irq) => 0xffee,
+        (false, Interrupt::Nmi) => 0xffea,
     };
     if cpu.e {
-        let pc = cpu.pc;
         cpu.push_word_emu(sys, pc);
-        let p = cpu.p;
-        cpu.push_byte_emu(sys, p);
-        sys.open_bus = p;
-        cpu.p = (p & !DECIMAL) | IRQ_DISABLE;
-        let target = sys.read_word(vector, Wrap::None);
-        sys.open_bus = (target >> 8) as u8;
-        cpu.set_pc_base(sys, u32::from(target));
-        return;
+        cpu.push_byte_emu(sys, cpu.p);
+    } else {
+        cpu.push_byte(sys, cpu.pb);
+        cpu.push_word(sys, pc);
+        cpu.push_byte(sys, cpu.p);
     }
-    let (pb, pc, p) = (cpu.pb, cpu.pc, cpu.p);
-    cpu.push_byte(sys, pb);
-    cpu.push_word(sys, pc);
-    cpu.push_byte(sys, p);
-    sys.open_bus = p;
-    cpu.p = (p & !DECIMAL) | IRQ_DISABLE;
+    sys.open_bus = cpu.p;
+    cpu.p = (cpu.p & !DECIMAL) | IRQ_DISABLE;
     let target = sys.read_word(vector, Wrap::None);
     sys.open_bus = (target >> 8) as u8;
     cpu.set_pc_base(sys, u32::from(target));
@@ -691,7 +668,7 @@ pub(super) fn stp(cpu: &mut Cpu, _sys: &mut System) {
 
 pub(super) fn wai(cpu: &mut Cpu, sys: &mut System) {
     cpu.waiting_for_interrupt = true;
-    cpu.pc = cpu.pc.wrapping_sub(1);
+    cpu.repeat_instruction(sys, 1);
     sys.tick(6);
 }
 
@@ -709,22 +686,26 @@ fn block_move(cpu: &mut Cpu, sys: &mut System, step: i16) {
     cpu.db = dest_bank;
     // MVN/MVP alone fetch their second operand as a separate byte.
     sys.rom_operands = None;
-    let src_bank = addr::immediate8(cpu, sys, Access::None);
+    if sys.slow_fetch {
+        sys.open_bus = dest_bank;
+    }
+    let src_bank = addr::immediate8(cpu, sys, Access::Read);
     let src = u32::from(src_bank) << 16 | u32::from(cpu.x);
     let dest = u32::from(dest_bank) << 16 | u32::from(cpu.y);
     let value = sys.read(src);
+    sys.open_bus = value;
     sys.write(value, dest);
     // With 8-bit indexes only the low bytes step, wrapping in page.
     if cpu.ix() {
-        cpu.x = cpu.x & 0xff00 | u16::from((cpu.x as u8).wrapping_add(step as u8));
-        cpu.y = cpu.y & 0xff00 | u16::from((cpu.y as u8).wrapping_add(step as u8));
+        cpu.x = add_in_page(cpu.x, step as u8);
+        cpu.y = add_in_page(cpu.y, step as u8);
     } else {
         cpu.x = cpu.x.wrapping_add(step as u16);
         cpu.y = cpu.y.wrapping_add(step as u16);
     }
     cpu.a = cpu.a.wrapping_sub(1);
     if cpu.a != 0xffff {
-        cpu.pc = cpu.pc.wrapping_sub(3);
+        cpu.repeat_instruction(sys, 3);
     }
     sys.tick(12);
 }

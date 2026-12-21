@@ -23,18 +23,7 @@ fn machine() -> (Cpu, System) {
 /// Place code in Work RAM at the bank-zero base, point the CPU at it and
 /// execute exactly that code.
 fn run(code: &[u8]) -> (Cpu, System) {
-    let (mut cpu, mut sys) = machine();
-    sys.wram[..code.len()].copy_from_slice(code);
-    cpu.pb = 0;
-    cpu.pc = 0;
-    cpu.set_pc_base(&mut sys, 0);
-    while usize::from(cpu.pc) < code.len() {
-        let opcode = cpu.fetch_opcode(&mut sys);
-        cpu.pc = cpu.pc.wrapping_add(1);
-        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::execute(&mut cpu, &mut sys, opcode);
-    }
-    (cpu, sys)
+    run_at(0, |_, _| {}, code)
 }
 
 #[test]
@@ -341,6 +330,214 @@ fn decimal_mode_adjusts_adc_and_sbc() {
 }
 
 #[test]
+fn xce_forces_narrow_operands_without_losing_the_hidden_accumulator() {
+    let (mut cpu, mut sys) = wait_machine(
+        0x8000,
+        &[
+            0xfb, 0xc2, 0x30, 0xa9, 0x80, // XCE; REP; LDA #$80 (still narrow)
+            0xfb, 0xc2, 0x30, 0xa2, 0xef, 0xbe, // XCE; REP; LDX #$beef
+        ],
+    );
+    cpu.e = false;
+    cpu.p = CARRY;
+    cpu.x = 0x1234;
+    cpu.y = 0x5678;
+    cpu.sp = 0x0432;
+    cpu.run(&mut sys, 1);
+    assert!(cpu.e && !cpu.carry());
+    assert_eq!((cpu.x, cpu.y, cpu.sp), (0x34, 0x78, 0x0132));
+    cpu.run(&mut sys, 22 + 16);
+    assert_eq!(
+        (cpu.pc, cpu.a, cpu.p),
+        (0x8005, 0xab80, MEMORY | INDEX | NEGATIVE)
+    );
+    cpu.run(&mut sys, 14 + 22 + 24);
+    assert!(!cpu.e && cpu.carry());
+    assert_eq!((cpu.pc, cpu.x, cpu.a), (0x800b, 0xbeef, 0xab80));
+}
+
+#[test]
+fn traps_skip_the_signature_and_rti_restores_the_mode_specific_frame() {
+    for (emulation, opcode, vector) in [
+        (true, 0x00, 0x7ffe),
+        (true, 0x02, 0x7ff4),
+        (false, 0x00, 0x7fe6),
+        (false, 0x02, 0x7fe4),
+    ] {
+        let mut image = [0; 0x8000];
+        image[..3].copy_from_slice(&[opcode, 0xdb, 0xe8]);
+        image[vector..vector + 2].copy_from_slice(&[0x00, 0x90]);
+        image[0x1000] = 0x40; // RTI
+        let (mut cpu, mut sys) = machine_with(image);
+        let bank = if emulation { 0 } else { 0x80 };
+        cpu.set_pc_base(&mut sys, u32::from(bank) << 16 | 0x8000);
+        cpu.sp = 0x0100;
+        cpu.e = emulation;
+        let flags = DECIMAL | if emulation { MEMORY | INDEX } else { 0 };
+        cpu.p = flags;
+        let start = sys.clock.absolute;
+        cpu.run(&mut sys, 1);
+        assert_eq!((cpu.pb, cpu.pc, sys.open_bus), (0, 0x9000, 0x90));
+        assert_eq!(cpu.p, (flags & !DECIMAL) | IRQ_DISABLE);
+        assert_eq!(sys.clock.absolute - start, if emulation { 56 } else { 64 });
+        if emulation {
+            assert_eq!(sys.wram[0x100], 0x80);
+            assert_eq!(&sys.wram[0x1fe..=0x1ff], &[flags, 2]);
+        } else {
+            assert_eq!(&sys.wram[0xfd..=0x100], &[flags, 2, 0x80, bank]);
+        }
+        cpu.run(&mut sys, 1);
+        assert_eq!(
+            (cpu.pb, cpu.pc, cpu.sp, cpu.p),
+            (bank, 0x8002, 0x0100, flags)
+        );
+        assert_eq!(
+            sys.clock.absolute - start,
+            if emulation { 100 } else { 116 }
+        );
+        cpu.run(&mut sys, 1);
+        assert_eq!(cpu.x, 1);
+    }
+}
+
+#[test]
+fn irq_samples_old_mask_but_stacks_new_mask() {
+    for (opcode, initial, pushed, resume, elapsed) in [
+        (0x58, IRQ_DISABLE, 0, 2, 82), // CLI allows the following INX first
+        (0x78, 0, IRQ_DISABLE, 1, 68), // SEI is too late to suppress entry
+    ] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, &[opcode, 0xe8]);
+        cpu.p = MEMORY | INDEX | initial;
+        sys.clock.next_irq_timer = sys.clock.cycles + 14;
+        let start = sys.clock.absolute;
+        cpu.run(&mut sys, 15);
+        assert_eq!((cpu.pc, cpu.x), (0xa000, u16::from(resume - 1)));
+        assert_eq!(
+            &sys.wram[0x1fd..0x200],
+            &[MEMORY | INDEX | pushed, resume, 0x80]
+        );
+        assert_eq!(sys.clock.absolute - start, elapsed);
+    }
+}
+
+#[test]
+fn wai_repeats_at_bank_end_and_masked_irq_resumes_without_a_frame() {
+    let mut image = [0; 0x8000];
+    image[0x7fff] = 0xcb;
+    let (mut cpu, mut sys) = machine_with(image);
+    cpu.set_pc_base(&mut sys, 0xffff);
+    sys.wram[0xffff] = 0xdb;
+    sys.wram[0] = 0xe8;
+    let start = sys.clock.absolute;
+    cpu.run(&mut sys, 28);
+    assert!(cpu.waiting_for_interrupt && !cpu.halted);
+    assert_eq!(cpu.pc, 0xffff);
+    sys.clock.irq_line = true;
+    cpu.run(&mut sys, 0);
+    assert_eq!(sys.clock.absolute - start, 42);
+    assert!(!cpu.waiting_for_interrupt);
+    assert_eq!((cpu.pc, cpu.sp), (0, 0x01ff));
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.x), (1, 1));
+}
+
+#[test]
+fn stopped_cpu_ignores_interrupts_until_reset_restores_emulation_widths() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xdb, 0xe8]);
+    cpu.e = false;
+    cpu.p = 0;
+    cpu.x = 0x1234;
+    cpu.y = 0x5678;
+    cpu.sp = 0x0401;
+    let start = sys.clock.absolute;
+    sys.clock.nmi_pending = true;
+    sys.clock.nmi_trigger_pos = sys.clock.cycles + 8;
+    cpu.run(&mut sys, 1);
+    sys.clock.irq_line = true;
+    cpu.run(&mut sys, 100);
+    assert!(cpu.halted);
+    assert_eq!((cpu.pc, cpu.sp), (0x8000, 0x0401));
+    assert_eq!(sys.clock.absolute - start, 8);
+
+    cpu.soft_reset(&mut sys);
+    assert!(cpu.e && !cpu.halted && !cpu.waiting_for_interrupt);
+    assert_eq!((cpu.x, cpu.y, cpu.sp), (0x34, 0x78, 0x01fe));
+    assert_eq!(cpu.p, MEMORY | INDEX | IRQ_DISABLE);
+    sys.wram[0] = 0xe8;
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.x), (1, 0x35));
+}
+
+#[test]
+fn nmi_between_move_bytes_stacks_the_opcode_and_rti_refetches_banks() {
+    let mut image = [0; 0x8000];
+    image[0x7fea..0x7fec].copy_from_slice(&[0, 0x90]);
+    image[0x1000] = 0x40; // RTI
+    let (mut cpu, mut sys) = machine_with(image);
+    cpu.set_pc_base(&mut sys, 0x7e_0200);
+    sys.wram[0x200..0x203].copy_from_slice(&[0x54, 0x7f, 0x7e]);
+    sys.wram[0x300..0x302].copy_from_slice(&[0x12, 0x34]);
+    cpu.e = false;
+    cpu.p = MEMORY | DECIMAL;
+    cpu.a = 1;
+    cpu.x = 0x300;
+    cpu.y = 0x400;
+    sys.clock.nmi_pending = true;
+    sys.clock.nmi_trigger_pos = sys.clock.cycles + 32; // during the first transfer
+    sys.clock.next_irq_timer = sys.clock.cycles + 52;
+    let start = sys.clock.absolute;
+    cpu.run(&mut sys, 1);
+    assert_eq!(sys.clock.absolute - start, 52 + 62);
+    assert!(sys.clock.irq_line && !sys.clock.nmi_pending);
+    assert_eq!((cpu.pb, cpu.pc, cpu.db, cpu.a), (0, 0x9000, 0x7f, 0));
+    assert_eq!(sys.wram[0x10400], 0x12);
+    assert_eq!(&sys.wram[0x1fc..0x200], &[MEMORY | DECIMAL, 0, 2, 0x7e]);
+    sys.clock.irq_line = false;
+    sys.wram[0x201] = 0x7e;
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pb, cpu.pc, cpu.p), (0x7e, 0x200, MEMORY | DECIMAL));
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.db, cpu.a), (0x203, 0x7e, 0xffff));
+    assert_eq!((cpu.x, cpu.y), (0x302, 0x402));
+    assert_eq!((sys.wram[0x401], sys.open_bus), (0x34, 0x34));
+}
+
+#[test]
+fn move_reads_the_source_bank_latch_before_writing_the_destination() {
+    // $01:2181 is write-only. Its read observes the second bank operand,
+    // not the destination bank or the value latched before opcode fetch.
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0x54, 0x7f, 0x01]);
+    cpu.e = false;
+    cpu.p = MEMORY;
+    cpu.a = 0;
+    cpu.x = 0x2181;
+    sys.open_bus = 0x99;
+    cpu.run(&mut sys, 1);
+    assert_eq!((sys.wram[0x10000], sys.open_bus), (1, 1));
+}
+
+#[test]
+fn repeated_move_at_bank_end_refetches_rom_not_the_fallthrough_window() {
+    let mut image = [0; 0x8000];
+    image[0x7ffd..].copy_from_slice(&[0x44, 0x7f, 0x7e]);
+    let (mut cpu, mut sys) = machine_with(image);
+    cpu.set_pc_base(&mut sys, 0xfffd);
+    cpu.a = 1;
+    cpu.x = 1;
+    cpu.y = 1;
+    sys.wram[..2].copy_from_slice(&[0xe8, 0x65]);
+    sys.wram[0xfffd] = 0xdb;
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.a), (0xfffd, 0));
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.a, cpu.x, cpu.y), (0, 0xffff, 0xff, 0xff));
+    assert_eq!(&sys.wram[0x10000..0x10002], &[0xe8, 0x65]);
+    assert_eq!(sys.open_bus, 0xe8);
+    cpu.run(&mut sys, 1);
+    assert_eq!((cpu.pc, cpu.x), (1, 0));
+}
+
+#[test]
 fn interrupts_push_the_return_address_and_enter_the_vector() {
     // The IRQ vector at $FFEE sits in the upper half of LoROM bank zero.
     let mut image = [0u8; 0x8000];
@@ -353,13 +550,14 @@ fn interrupts_push_the_return_address_and_enter_the_vector() {
     cpu.pc = 0x1234;
     cpu.set_pc_base(&mut sys, 0x1234);
     cpu.sp = 0x01ff;
-    ops_implied::interrupt(&mut cpu, &mut sys, false);
+    sys.clock.irq_line = true;
+    cpu.run(&mut sys, 0);
     assert_eq!(cpu.pc, 0xabcd);
     assert!(cpu.p & IRQ_DISABLE != 0);
     assert_eq!(cpu.sp, 0x01fb);
     // Program bank, return address high then low, then the status.
     assert_eq!(&sys.wram[0x1fc..0x200], &[0, 0x34, 0x12, 0x00]);
-    // The pushed status is the old value with the decimal flag cleared.
+    // The pushed status is the old value, here with decimal already clear.
     let flags = sys.wram[0x1fc];
     assert_eq!(flags & (MEMORY | INDEX | DECIMAL), 0);
 }
@@ -406,13 +604,8 @@ fn long_indirect_reads_a_single_bank_byte() {
     let (mut cpu, mut sys) = machine();
     let start = sys.clock.absolute;
     sys.wram[..2].copy_from_slice(&[0xb7, 0x10]);
-    cpu.pb = 0;
-    cpu.pc = 0;
     cpu.set_pc_base(&mut sys, 0);
-    let opcode = cpu.fetch_opcode(&mut sys);
-    cpu.pc = cpu.pc.wrapping_add(1);
-    sys.cpu_pc_base = 1;
-    table::execute(&mut cpu, &mut sys, opcode);
+    cpu.run(&mut sys, 1);
     assert_eq!(sys.clock.absolute - start, 6 * crate::bus::SLOW as u64);
 }
 
@@ -422,13 +615,8 @@ fn jml_long_charges_only_the_operand_fetches() {
     let (mut cpu, mut sys) = machine();
     let start = sys.clock.absolute;
     sys.wram[..4].copy_from_slice(&[0x5c, 0x10, 0x00, 0x00]);
-    cpu.pb = 0;
-    cpu.pc = 0;
     cpu.set_pc_base(&mut sys, 0);
-    let opcode = cpu.fetch_opcode(&mut sys);
-    cpu.pc = cpu.pc.wrapping_add(1);
-    sys.cpu_pc_base = 1;
-    table::execute(&mut cpu, &mut sys, opcode);
+    cpu.run(&mut sys, 1);
     assert_eq!(cpu.pb, 0);
     assert_eq!(cpu.pc, 0x0010);
     assert_eq!(sys.clock.absolute - start, 4 * crate::bus::SLOW as u64);
@@ -610,21 +798,13 @@ fn direct_indirect_operand_is_a_bank_pointer() {
     cpu.db = 0;
     cpu.a = 0;
     sys.wram[..6].copy_from_slice(&[0x18, 0x67, 0x10, 0x18, 0xb7, 0x10]);
-    cpu.pb = 0;
-    cpu.pc = 0;
     cpu.set_pc_base(&mut sys, 0);
     for _ in 0..3 {
-        let opcode = cpu.fetch_opcode(&mut sys);
-        cpu.pc = cpu.pc.wrapping_add(1);
-        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::execute(&mut cpu, &mut sys, opcode);
+        cpu.run(&mut sys, 1);
     }
     // ADC [$10] reads the 24-bit pointer: $7F:8000 is Work RAM.
     assert_eq!(cpu.a, 0x99);
-    let opcode = cpu.fetch_opcode(&mut sys);
-    cpu.pc = cpu.pc.wrapping_add(1);
-    sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-    table::execute(&mut cpu, &mut sys, opcode);
+    cpu.run(&mut sys, 1);
     // LDA [$10],Y reads 24 bits as well.
     assert_eq!(cpu.a, 0x99);
 }
@@ -670,14 +850,10 @@ fn run_at(pc: usize, setup: impl FnOnce(&mut Cpu, &mut System), code: &[u8]) -> 
     let (mut cpu, mut sys) = machine();
     setup(&mut cpu, &mut sys);
     sys.wram[pc..pc + code.len()].copy_from_slice(code);
-    cpu.pb = 0;
-    cpu.pc = pc as u16;
     cpu.set_pc_base(&mut sys, pc as u32);
     while usize::from(cpu.pc) < pc + code.len() {
-        let opcode = cpu.fetch_opcode(&mut sys);
-        cpu.pc = cpu.pc.wrapping_add(1);
-        sys.cpu_pc_base = sys.cpu_pc_base & 0xffff_0000 | u32::from(cpu.pc);
-        table::execute(&mut cpu, &mut sys, opcode);
+        assert!(!cpu.halted && !cpu.waiting_for_interrupt && !sys.clock.frame_end);
+        cpu.run(&mut sys, 1);
     }
     (cpu, sys)
 }

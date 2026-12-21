@@ -167,6 +167,157 @@ fn table_calls_select_descending_vectors_and_push_the_next_pc() {
     }
 }
 
+#[test]
+fn flag_branches_wrap_from_the_end_of_the_instruction_and_charge_only_taken_edges() {
+    for (clear, set, mask) in [
+        (0x10, 0x30, N),
+        (0x50, 0x70, V),
+        (0x90, 0xb0, C),
+        (0xd0, 0xf0, Z),
+    ] {
+        for (opcode, taken_when_set) in [(clear, false), (set, true)] {
+            for psw in [mask, !mask] {
+                for (start, displacement, target) in [(0xfffd, 0x7f, 0x007e), (0, 0x80, 0xff82)] {
+                    let (mut cpu, mut bus) = fixture(0, 0);
+                    cpu.psw = psw;
+                    cpu.pc = start;
+                    let index = usize::from(start);
+                    bus.ram[index..index + 2].copy_from_slice(&[opcode, displacement]);
+                    let taken = (psw == mask) == taken_when_set;
+                    let next = if taken { target } else { start + 2 };
+                    let cost = if taken { 4 } else { 2 };
+                    cpu.run(1, &mut bus);
+                    assert_eq!(
+                        (cpu.pc, cpu.clock, cpu.psw),
+                        (next, cost - 1, psw),
+                        "{opcode:02x}"
+                    );
+                    cpu.run(cost - 1, &mut bus);
+                    assert_eq!((cpu.pc, cpu.clock), (next, 0));
+                    cpu.run(1, &mut bus); // NOP, even when the fetch wraps at $ffff.
+                    assert_eq!((cpu.pc, cpu.clock), (next.wrapping_add(1), 1));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dbnz_writes_before_fetching_the_displacement_and_preserves_flags() {
+    // The counter aliases the displacement byte. The first branch must see
+    // the decremented value, not the one present at instruction fetch.
+    let (mut cpu, mut bus) = fixture(0x6e, 0x22);
+    cpu.pc = 0x20;
+    cpu.psw = N | Z | C;
+    bus.ram[0x20..=0x22].copy_from_slice(&[0x6e, 0x22, 0xfe]);
+    cpu.run(5, &mut bus);
+    assert_eq!((cpu.pc, cpu.clock, bus.ram[0x22]), (0x20, 2, 0xfd));
+    bus.ram[0x22] = 1;
+    cpu.run(7, &mut bus);
+    assert_eq!((cpu.pc, cpu.clock, bus.ram[0x22]), (0x23, 0, 0));
+    assert_eq!(cpu.psw, N | Z | C);
+}
+
+#[test]
+fn calls_wrap_the_stack_and_return_to_the_first_unfetched_byte() {
+    for (opcode, target, next, cost) in [(0x3f, 0x1234, 0x203_u16, 8), (0x4f, 0xff34, 0x202, 6)] {
+        let (mut cpu, mut bus) = fixture(opcode, 0x34);
+        bus.ram[0x202] = 0x12;
+        bus.ram[usize::from(target)] = 0x6f; // RET
+        bus.ram[usize::from(next)] = 0xbc; // INC A
+        cpu.sp = 0;
+        cpu.run(1, &mut bus);
+        assert_eq!((cpu.pc, cpu.sp, cpu.clock), (target, 0xfe, cost - 1));
+        assert_eq!([bus.ram[0x1ff], bus.ram[0x100]], next.to_le_bytes());
+        cpu.run(cost, &mut bus);
+        assert_eq!((cpu.pc, cpu.sp, cpu.clock), (next, 0, 4));
+        cpu.run(6, &mut bus);
+        assert_eq!((cpu.pc, cpu.a, cpu.clock), (next + 1, 0xa6, 0));
+    }
+}
+
+#[test]
+fn brk_stacks_original_status_and_reti_restores_it_before_the_next_branch() {
+    let (mut cpu, mut bus) = fixture(0x0f, 0xb0); // BRK; BCS +3
+    bus.ram[0x202] = 3;
+    bus.ram[0xffde..=0xffdf].copy_from_slice(&[0x80, 0x34]);
+    bus.ram[0x3480..=0x3481].copy_from_slice(&[0x60, 0x7f]); // CLRC; RETI
+    cpu.psw = I | C;
+    cpu.run(8, &mut bus);
+    assert_eq!((cpu.pc, cpu.psw, cpu.sp), (0x3480, B | C, 0xec));
+    assert_eq!(bus.ram[0x1ed..=0x1ef], [I | C, 1, 2]);
+    cpu.run(2, &mut bus);
+    assert_eq!(cpu.psw, B);
+    cpu.run(6, &mut bus);
+    assert_eq!((cpu.pc, cpu.psw, cpu.sp), (0x201, I | C, 0xef));
+    cpu.run(2, &mut bus);
+    assert_eq!((cpu.pc, cpu.clock), (0x206, 2));
+}
+
+#[test]
+fn port_write_during_branch_overshoot_is_seen_only_on_the_next_iteration() {
+    let mut apu = crate::apu::Apu::new(false);
+    apu.smp.pc = 0x200;
+    apu.bus.trace = Some(PortTrace::default());
+    // CBNE $f4,-3; MOV A,$f5. At these NTSC deadlines 21 master clocks
+    // per cycle round down to the indicated whole SPC cycle counts.
+    apu.bus.ram[0x200..0x205].copy_from_slice(&[0x2e, 0xf4, 0xfd, 0xe4, 0xf5]);
+    apu.bus.cpu_write_port(0, 1);
+    apu.execute(21); // Due one cycle, but a taken CBNE completes all seven.
+    assert_eq!(
+        (apu.smp.pc, apu.smp.clock, apu.bus.dsp_clock),
+        (0x200, 6, 7)
+    );
+    apu.bus.cpu_write_port(0, 0);
+    apu.end_scanline(147);
+    assert_eq!((apu.smp.clock, apu.bus.dsp_clock), (0, 0));
+    apu.execute(168); // Untaken CBNE takes five cycles.
+    assert_eq!(
+        (apu.smp.pc, apu.smp.clock, apu.bus.dsp_clock),
+        (0x203, 4, 5)
+    );
+    apu.execute(273); // MOV fetched its operand, not the port value.
+    assert_eq!((apu.smp.pc, apu.smp.step), (0x205, 1));
+    apu.bus.cpu_write_port(1, 0x42);
+    apu.execute(315);
+    assert_eq!((apu.smp.a, apu.smp.clock, apu.bus.dsp_clock), (0x42, 0, 8));
+    assert_eq!(
+        apu.bus.trace.unwrap().events,
+        [
+            (3, false, 0xf4, 1),
+            (10, false, 0xf4, 0),
+            (15, false, 0xf5, 0x42),
+        ]
+    );
+}
+
+#[test]
+fn sleep_and_stop_refetch_on_the_next_due_cycle_while_timers_and_dsp_advance() {
+    for opcode in [0xef, 0xff] {
+        let (mut cpu, mut bus) = fixture(opcode, 0);
+        // Fetch instructions from the incoming port so each retry is visible.
+        cpu.pc = 0xf4;
+        bus.cpu_write_port(0, opcode);
+        cpu.run(4, &mut bus);
+        assert_eq!((cpu.pc, cpu.clock, bus.dsp_clock), (0xf4, 2, 19));
+        assert_eq!(bus.read(0xff), 1);
+        bus.sync_dsp();
+        bus.cpu_write_port(0, 0xbc); // INC A
+        cpu.run(2, &mut bus);
+        assert_eq!((cpu.pc, cpu.a, bus.dsp_clock), (0xf4, 0xa5, 0));
+        cpu.run(1, &mut bus);
+        assert_eq!((cpu.pc, cpu.a, bus.dsp_clock), (0xf5, 0xa6, 2));
+        assert_eq!(
+            bus.trace.unwrap().events,
+            [
+                (14, false, 0xf4, opcode),
+                (17, false, 0xf4, opcode),
+                (20, false, 0xf4, 0xbc),
+            ]
+        );
+    }
+}
+
 fn byte_nz(value: u8) -> u8 {
     match value {
         0 => Z,
@@ -679,6 +830,25 @@ fn relocated_direct_page_reads_ram_instead_of_a_timer() {
     cpu.run(11, &mut bus);
     assert_eq!(cpu.a, 42);
     assert_eq!(cpu.pc, 0x205);
+}
+
+#[cfg(all(feature = "profile", not(feature = "trace")))]
+#[test]
+fn entering_a_timer_loop_at_beq_executes_mov_before_folding() {
+    let (mut cpu, mut bus) = fixture(0xe4, 0xff);
+    bus.ram[0x202..0x204].copy_from_slice(&[0xf0, 0xfc]);
+    bus.write(0xf1, 0);
+    cpu.pc = 0x202;
+    cpu.psw = N | Z;
+    crate::profile::reset();
+    cpu.run(4 + 3 * 7, &mut bus);
+    let counts = crate::profile::take_summary();
+    assert_eq!(counts["dist.spc700.backedge_activity.executed"], 2);
+    assert_eq!(counts["dist.spc700.backedge_activity.folded"], 2);
+    assert_eq!(
+        (cpu.pc, cpu.a, cpu.psw, cpu.dp, cpu.rd),
+        (0x200, 0, Z, 0xff, 0xfc)
+    );
 }
 
 #[cfg(feature = "profile")]
