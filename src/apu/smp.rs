@@ -31,7 +31,8 @@ enum Dest {
     /// rd += byte << 8, keeping a step's carry or borrow (INCW/DECW).
     RdAddH,
     Wr,
-    Sp,
+    /// Second direct-page latch, independent of the stack pointer.
+    SourceDp,
     Dp,
     /// dp = byte + X.
     DpX,
@@ -51,14 +52,13 @@ enum Mode {
     Direct,
     DirectX,
     DirectY,
-    Direct1,
-    /// Direct page at the offset plus one; the offset is bumped afterwards
-    /// (INCW/DECW).
+    DirectHigh,
+    /// Write the low byte, then advance the offset within the page (INCW/DECW).
     DirectPostInc,
-    DirectSp,
-    DirectSpX,
-    DirectSpY,
-    DirectSp1,
+    Source,
+    SourceX,
+    SourceY,
+    SourceHigh,
     AtX,
     /// Direct page at X; X is bumped after the access.
     AtXPostInc,
@@ -67,7 +67,10 @@ enum Mode {
     AbsX,
     AbsY,
     Indirect,
-    Indirect1,
+    /// High byte of a direct-page pointer, wrapping $ff to $00.
+    PagePointerHigh,
+    /// Vector or JMP pointer: increment the full 16-bit address.
+    AbsolutePointerHigh,
 }
 
 /// Source of a written byte.
@@ -82,19 +85,6 @@ enum Src {
     PcH,
     PcL,
     Psw,
-}
-
-/// Base of an indirect pointer.
-#[derive(Clone, Copy)]
-enum PtrBase {
-    /// Direct page at the current offset.
-    Dp,
-    /// Direct page at the temporary offset.
-    Sp,
-    /// Direct page at the temporary offset plus X.
-    SpX,
-    /// Absolute address plus X.
-    AbsX,
 }
 
 #[derive(Clone, Copy)]
@@ -219,7 +209,7 @@ enum Op {
     Push(Src),
     Pop(Dest),
     /// ptr = base of an indirect address.
-    Ptr(PtrBase),
+    Ptr(Mode),
     /// ptr = 0xffde - 2*n.
     Vect(u8),
     /// bit = addr >> 13; addr &= 0x1fff.
@@ -332,18 +322,29 @@ macro_rules! alu_x {
         program![[Io(1), Read(AtX, Rd), AluWith($alu, Target::A)]]
     };
 }
-/// ALU on A with a [dd+X] indirect operand (6 cycles).
-macro_rules! alu_idx {
-    ($alu:expr) => {
+/// `[dd+X]` indexes the page offset; `[dd]+Y` indexes the resolved address.
+/// MOV can suspend between pointer bytes; ALU operations cannot.
+macro_rules! alu_indirect {
+    ($alu:expr, $offset:ident, $target:ident) => {
         program![[
-            Fetch(DpX),
+            Fetch($offset),
             Io(1),
-            Ptr(PtrBase::Dp),
+            Ptr(Direct),
             Read(Indirect, AddrL),
-            Read(Indirect1, AddrH),
-            Read(Abs, Rd),
+            Read(PagePointerHigh, AddrH),
+            Read($target, Rd),
             AluWith($alu, Target::A),
         ]]
+    };
+}
+macro_rules! load_indirect {
+    ($offset:ident, $target:ident) => {
+        program![
+            [Fetch($offset), Io(1)],
+            [Ptr(Direct), Read(Indirect, AddrL)],
+            [Read(PagePointerHigh, AddrH)],
+            [Read($target, A)],
+        ]
     };
 }
 /// ALU on A with an immediate operand (2 cycles).
@@ -360,16 +361,15 @@ const fn write_result(alu: Alu, mode: Mode) -> Op {
     }
 }
 
-/// ALU between two direct page operands (3 bytes, 6 cycles).
-macro_rules! alu_dp_dp {
-    ($alu:expr) => {
+/// Latch the source in Rd before reading the destination. The same mode
+/// selects both the destination read and (except for CMP) the final write.
+macro_rules! alu_to_memory {
+    ($alu:expr, $dest:ident; $($setup:expr),+) => {
         program![[
-            Fetch(Sp),
-            Read(DirectSp, Rd),
-            Fetch(Dp),
-            Read(Direct, Wr),
+            $($setup),+,
+            Read($dest, Wr),
             AluWith($alu, Target::Wr),
-            write_result($alu, Direct),
+            write_result($alu, $dest),
         ]]
     };
 }
@@ -396,41 +396,18 @@ macro_rules! alu_addr_index {
         ]]
     };
 }
-/// ALU on A with a [dd]+Y indirect operand (6 cycles).
-macro_rules! alu_ind_y {
-    ($alu:expr) => {
+/// INCW and DECW write the low byte before reading the high byte. Preserve
+/// the carry or borrow in Rd across those two bus accesses.
+macro_rules! rmw_word {
+    ($delta:expr) => {
         program![[
             Fetch(Dp),
-            Io(1),
-            Ptr(PtrBase::Dp),
-            Read(Indirect, AddrL),
-            Read(Indirect1, AddrH),
-            Read(AbsY, Rd),
-            AluWith($alu, Target::A),
-        ]]
-    };
-}
-/// ALU between a direct page operand and an immediate (3 bytes, 5 cycles).
-macro_rules! alu_dp_imm {
-    ($alu:expr) => {
-        program![[
-            Fetch(Rd),
-            Fetch(Dp),
-            Read(Direct, Wr),
-            AluWith($alu, Target::Wr),
-            write_result($alu, Direct),
-        ]]
-    };
-}
-/// ALU between (X) and (Y) (5 cycles); CMP discards.
-macro_rules! alu_xy {
-    ($alu:expr) => {
-        program![[
-            Io(1),
-            Read(AtY, Rd),
-            Read(AtX, Wr),
-            AluWith($alu, Target::Wr),
-            write_result($alu, AtX),
+            Read(Direct, Rd),
+            RdStep($delta),
+            Write(DirectPostInc, Src::Rd),
+            Read(Direct, RdAddH),
+            NzRd,
+            Write(Direct, Src::RdH),
         ]]
     };
 }
@@ -521,7 +498,7 @@ macro_rules! load_addr {
 /// Load from a dd+X or dd+Y byte (4 cycles).
 macro_rules! load_dp_index {
     ($dest:ident, $mode:ident) => {
-        program![[Fetch(Sp), Io(1)], [Read($mode, $dest)]]
+        program![[Fetch(SourceDp), Io(1)], [Read($mode, $dest)]]
     };
 }
 /// Load from an !aa+X or !aa+Y byte (5 cycles).
@@ -601,7 +578,7 @@ macro_rules! tcall {
         program![[
             Vect($n),
             Read(Indirect, AddrL),
-            Read(Indirect1, AddrH),
+            Read(AbsolutePointerHigh, AddrH),
             Io(3),
             Push(Src::PcH),
             Push(Src::PcL),
@@ -914,22 +891,22 @@ impl Spc700 {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn address(&self, mode: Mode) -> u16 {
         match mode {
-            Direct => self.direct(self.dp),
+            Direct | DirectPostInc => self.direct(self.dp),
             DirectX => self.direct(self.dp.wrapping_add(self.x)),
             DirectY => self.direct(self.dp.wrapping_add(self.y)),
-            Direct1 => self.direct(self.dp.wrapping_add(1)),
-            DirectPostInc => self.direct(self.dp),
-            DirectSp => self.direct(self.sp_temp),
-            DirectSpX => self.direct(self.sp_temp.wrapping_add(self.x)),
-            DirectSpY => self.direct(self.sp_temp.wrapping_add(self.y)),
-            DirectSp1 => self.direct(self.sp_temp.wrapping_add(1)),
+            DirectHigh => self.direct(self.dp.wrapping_add(1)),
+            Source => self.direct(self.sp_temp),
+            SourceX => self.direct(self.sp_temp.wrapping_add(self.x)),
+            SourceY => self.direct(self.sp_temp.wrapping_add(self.y)),
+            SourceHigh => self.direct(self.sp_temp.wrapping_add(1)),
             AtX | AtXPostInc => self.direct(self.x),
             AtY => self.direct(self.y),
             Abs => self.addr,
             AbsX => self.addr.wrapping_add(u16::from(self.x)),
             AbsY => self.addr.wrapping_add(u16::from(self.y)),
             Indirect => self.ptr,
-            Indirect1 => self.ptr.wrapping_add(1),
+            PagePointerHigh => self.direct((self.ptr as u8).wrapping_add(1)),
+            AbsolutePointerHigh => self.ptr.wrapping_add(1),
         }
     }
 
@@ -949,7 +926,7 @@ impl Spc700 {
             RdH => self.rd = self.rd & 0x00ff | u16::from(value) << 8,
             RdAddH => self.rd = self.rd.wrapping_add(u16::from(value) << 8),
             Wr => self.wr = value,
-            Sp => self.sp_temp = value,
+            SourceDp => self.sp_temp = value,
             Dp => self.dp = value,
             DpX => self.dp = value.wrapping_add(self.x),
             AddrL => self.addr = u16::from(value),
@@ -1334,14 +1311,7 @@ impl Spc700 {
             Write(mode, src) => self.write(bus, mode, src),
             Push(src) => self.push(bus, src),
             Pop(dest) => self.pop(bus, dest),
-            Ptr(base) => {
-                self.ptr = match base {
-                    PtrBase::Dp => self.direct(self.dp),
-                    PtrBase::Sp => self.direct(self.sp_temp),
-                    PtrBase::SpX => self.direct(self.sp_temp.wrapping_add(self.x)),
-                    PtrBase::AbsX => self.addr.wrapping_add(u16::from(self.x)),
-                };
-            }
+            Ptr(mode) => self.ptr = self.address(mode),
             Vect(n) => self.ptr = 0xffde - u16::from(n) * 2,
             SplitBit => {
                 self.bit = (self.addr >> 13) as u8;
@@ -1377,12 +1347,17 @@ impl Spc700 {
 macro_rules! alu_memory {
     ($alu:ident, $row:ident, $mode:ident) => {
         [
-            [alu_dp!($alu), alu_addr!($alu), alu_x!($alu), alu_idx!($alu)],
+            [
+                alu_dp!($alu),
+                alu_addr!($alu),
+                alu_x!($alu),
+                alu_indirect!($alu, DpX, Abs),
+            ],
             [
                 alu_dp_x!($alu),
                 alu_addr_index!($alu, AbsX),
                 alu_addr_index!($alu, AbsY),
-                alu_ind_y!($alu),
+                alu_indirect!($alu, Dp, AbsY),
             ],
         ][$row][$mode]
     };
@@ -1391,8 +1366,14 @@ macro_rules! alu_memory {
 macro_rules! alu_pair {
     ($alu:ident, $row:ident, $mode:ident) => {
         [
-            [alu_imm!($alu), alu_dp_dp!($alu)],
-            [alu_dp_imm!($alu), alu_xy!($alu)],
+            [
+                alu_imm!($alu),
+                alu_to_memory!($alu, Direct; Fetch(SourceDp), Read(Source, Rd), Fetch(Dp)),
+            ],
+            [
+                alu_to_memory!($alu, Direct; Fetch(Rd), Fetch(Dp)),
+                alu_to_memory!($alu, AtX; Io(1), Read(AtY, Rd)),
+            ],
         ][$row][$mode]
     };
 }
@@ -1483,7 +1464,7 @@ const fn decode(opcode: u8) -> Program {
         Brk(0x0f) => program![[
             Vect(0),
             Read(Indirect, AddrL),
-            Read(Indirect1, AddrH),
+            Read(AbsolutePointerHigh, AddrH),
             Io(2),
             Push(Src::PcH),
             Push(Src::PcL),
@@ -1491,15 +1472,7 @@ const fn decode(opcode: u8) -> Program {
             Goto(Brk),
         ]],
         Bpl(0x10) => branch!(NotNegative),
-        Decw(0x1a) => program![[
-            Fetch(Dp),
-            Read(Direct, Rd),
-            RdStep(-1),
-            Write(DirectPostInc, Src::Rd),
-            Read(Direct, RdAddH),
-            NzRd,
-            Write(Direct, Src::RdH),
-        ]],
+        Decw(0x1a) => rmw_word!(-1),
         AslDpX(0x1b) => rmw_dp_x!(Modify::Asl),
         AslA(0x1c) => unary!(ModifyA(Modify::Asl)),
         DecX(0x1d) => unary!(ModifyX(Modify::Dec)),
@@ -1513,9 +1486,9 @@ const fn decode(opcode: u8) -> Program {
             Fetch(AddrL),
             Fetch(AddrH),
             Io(1),
-            Ptr(PtrBase::AbsX),
+            Ptr(AbsX),
             Read(Indirect, AddrL),
-            Read(Indirect1, AddrH),
+            Read(AbsolutePointerHigh, AddrH),
             Goto(ToAddr),
         ]],
         Clrp(0x20) => psw_op!(ClrP),
@@ -1526,15 +1499,7 @@ const fn decode(opcode: u8) -> Program {
         Cbne(0x2e) => branch_bit!(ANeWr),
         Bra(0x2f) => branch!(Always),
         Bmi(0x30) => branch!(Negative),
-        Incw(0x3a) => program![[
-            Fetch(Dp),
-            Read(Direct, Rd),
-            RdStep(1),
-            Write(DirectPostInc, Src::Rd),
-            Read(Direct, RdAddH),
-            NzRd,
-            Write(Direct, Src::RdH),
-        ]],
+        Incw(0x3a) => rmw_word!(1),
         RolDpX(0x3b) => rmw_dp_x!(Modify::Rol),
         RolA(0x3c) => unary!(ModifyA(Modify::Rol)),
         IncX(0x3d) => unary!(ModifyX(Modify::Inc)),
@@ -1568,7 +1533,7 @@ const fn decode(opcode: u8) -> Program {
             Goto(Pcall),
         ]],
         Bvc(0x50) => branch!(NotOverflow),
-        Cmpw(0x5a) => program![[Fetch(Dp), Read(Direct, Rd), Read(Direct1, RdH), Ya(Cmpw)]],
+        Cmpw(0x5a) => program![[Fetch(Dp), Read(Direct, Rd), Read(DirectHigh, RdH), Ya(Cmpw)]],
         LsrDpX(0x5b) => rmw_dp_x!(Modify::Lsr),
         LsrA(0x5c) => unary!(ModifyA(Modify::Lsr)),
         MovXA(0x5d) => unary!(Move(XA)),
@@ -1598,7 +1563,7 @@ const fn decode(opcode: u8) -> Program {
             Fetch(Dp),
             Read(Direct, Rd),
             Io(1),
-            Read(Direct1, RdH),
+            Read(DirectHigh, RdH),
             Ya(Addw),
         ]],
         RorDpX(0x7b) => rmw_dp_x!(Modify::Ror),
@@ -1622,7 +1587,7 @@ const fn decode(opcode: u8) -> Program {
             Fetch(Dp),
             Read(Direct, Rd),
             Io(1),
-            Read(Direct1, RdH),
+            Read(DirectHigh, RdH),
             Ya(Subw),
         ]],
         DecDpX(0x9b) => rmw_dp_x!(Modify::Dec),
@@ -1642,9 +1607,9 @@ const fn decode(opcode: u8) -> Program {
         MovPostIncA(0xaf) => program![[Io(2)], [Write(AtXPostInc, Src::A)]],
         Bcs(0xb0) => branch!(Carry),
         MovYaDp(0xba) => program![
-            [Fetch(Sp)],
-            [Read(DirectSp, A), Io(1)],
-            [Read(DirectSp1, Y), Nz16],
+            [Fetch(SourceDp)],
+            [Read(Source, A), Io(1)],
+            [Read(SourceHigh, Y), Nz16],
         ],
         IncDpX(0xbb) => rmw_dp_x!(Modify::Inc),
         IncA(0xbc) => unary!(ModifyA(Modify::Inc)),
@@ -1656,9 +1621,9 @@ const fn decode(opcode: u8) -> Program {
         MovAbsA(0xc5) => store_addr!(Src::A),
         MovAtXA(0xc6) => program![[Io(1)], [Read(AtX, Discard)], [Write(AtX, Src::A)]],
         MovIndirectXA(0xc7) => program![
-            [Fetch(Sp), Io(1)],
-            [Ptr(PtrBase::SpX), Read(Indirect, AddrL)],
-            [Read(Indirect1, AddrH)],
+            [Fetch(SourceDp), Io(1)],
+            [Ptr(SourceX), Read(Indirect, AddrL)],
+            [Read(PagePointerHigh, AddrH)],
             [Read(Abs, Discard)],
             [Write(Abs, Src::A)],
         ],
@@ -1679,9 +1644,9 @@ const fn decode(opcode: u8) -> Program {
         MovAbsXA(0xd5) => store_addr_index!(Src::A, AbsX),
         MovAbsYA(0xd6) => store_addr_index!(Src::A, AbsY),
         MovIndirectYA(0xd7) => program![
-            [Fetch(Sp)],
-            [Ptr(PtrBase::Sp), Read(Indirect, AddrL)],
-            [Read(Indirect1, AddrH), Io(1)],
+            [Fetch(SourceDp)],
+            [Ptr(Source), Read(Indirect, AddrL)],
+            [Read(PagePointerHigh, AddrH), Io(1)],
             [Read(AbsY, Discard)],
             [Write(AbsY, Src::A)],
         ],
@@ -1691,7 +1656,7 @@ const fn decode(opcode: u8) -> Program {
             [Fetch(Dp)],
             [Read(Direct, Discard)],
             [Write(Direct, Src::A)],
-            [Write(Direct1, Src::Y)],
+            [Write(DirectHigh, Src::Y)],
         ],
         MovDpXY(0xdb) => store_dp_index!(Src::Y, DirectX),
         DecY(0xdc) => unary!(ModifyY(Modify::Dec)),
@@ -1709,12 +1674,7 @@ const fn decode(opcode: u8) -> Program {
         MovADp(0xe4) => load_dp!(A),
         MovAAbs(0xe5) => load_addr!(A),
         MovAAtX(0xe6) => program![[Io(1)], [Read(AtX, A)]],
-        MovAIndirectX(0xe7) => program![
-            [Fetch(DpX), Io(1)],
-            [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
-            [Read(Indirect1, AddrH)],
-            [Read(Abs, A)],
-        ],
+        MovAIndirectX(0xe7) => load_indirect!(DpX, Abs),
         MovAImm(0xe8) => program![[Fetch(A)]],
         MovXAbs(0xe9) => program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, X)]],
         Not1(0xea) => program![[
@@ -1725,30 +1685,25 @@ const fn decode(opcode: u8) -> Program {
             BitUpdate(Not1),
             Write(Abs, Src::Rd),
         ]],
-        MovYDp(0xeb) => program![[Fetch(Sp)], [Read(DirectSp, Y)]],
+        MovYDp(0xeb) => program![[Fetch(SourceDp)], [Read(Source, Y)]],
         MovYAbs(0xec) => program![[Fetch(AddrL), Fetch(AddrH)], [Read(Abs, Y)]],
         Notc(0xed) => psw_op_3!(NotC),
         PopY(0xee) => pop!(Y),
         Sleep(0xef) => program![[Io(2), Goto(PcDec)]],
         Beq(0xf0) => branch!(Zero),
-        MovADpX(0xf4) => load_dp_index!(A, DirectSpX),
+        MovADpX(0xf4) => load_dp_index!(A, SourceX),
         MovAAbsX(0xf5) => load_addr_index!(A, AbsX),
         MovAAbsY(0xf6) => load_addr_index!(A, AbsY),
-        MovAIndirectY(0xf7) => program![
-            [Fetch(Dp), Io(1)],
-            [Ptr(PtrBase::Dp), Read(Indirect, AddrL)],
-            [Read(Indirect1, AddrH)],
-            [Read(AbsY, A)],
-        ],
-        MovXDp(0xf8) => program![[Fetch(Sp)], [Read(DirectSp, X)]],
-        MovXDpY(0xf9) => load_dp_index!(X, DirectSpY),
+        MovAIndirectY(0xf7) => load_indirect!(Dp, AbsY),
+        MovXDp(0xf8) => program![[Fetch(SourceDp)], [Read(Source, X)]],
+        MovXDpY(0xf9) => load_dp_index!(X, SourceY),
         MovDpDp(0xfa) => program![
-            [Fetch(Sp)],
-            [Read(DirectSp, Rd)],
+            [Fetch(SourceDp)],
+            [Read(Source, Rd)],
             [Fetch(Dp)],
             [Write(Direct, Src::Rd)],
         ],
-        MovYDpX(0xfb) => load_dp_index!(Y, DirectSpX),
+        MovYDpX(0xfb) => load_dp_index!(Y, SourceX),
         IncY(0xfc) => unary!(ModifyY(Modify::Inc)),
         MovYA(0xfd) => unary!(Move(YA)),
         DbnzY(0xfe) => program![[Fetch(Rd), Io(1), YDec, Io(1), Branch(YNonZero)]],

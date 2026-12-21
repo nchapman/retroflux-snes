@@ -18,8 +18,14 @@ pub(crate) fn pointer_wrap(cpu: &Cpu) -> Wrap {
     }
 }
 
-fn page_crossed(low: u8, index: u8) -> bool {
-    low as u16 + index as u16 >= 0x100
+/// Absolute indexed and (d),Y add the index *after* selecting DB. Only
+/// reads with a narrow index can avoid the internal cycle.
+#[inline(always)]
+fn indexed(cpu: &Cpu, sys: &mut System, access: Access, base: u32, index: u16) -> u32 {
+    if access.is_write() || !cpu.ix() || (base as u8).checked_add(index as u8).is_none() {
+        sys.tick(6);
+    }
+    base.wrapping_add(u32::from(index))
 }
 
 #[inline(always)]
@@ -54,12 +60,9 @@ pub(crate) fn direct(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
 }
 
 fn direct_indexed(cpu: &mut Cpu, sys: &mut System, access: Access, index: u16) -> u32 {
-    let base = cpu.dp.wrapping_add(u16::from(immediate8(cpu, sys, access)));
-    if cpu.dp & 0xff != 0 {
-        sys.tick(6);
-    }
+    let base = direct(cpu, sys, access) as u16;
     let address = if cpu.e && cpu.dp & 0xff == 0 {
-        (base & 0xff00) | (base & 0xff).wrapping_add(index & 0xff) & 0xff
+        retroflux_cpu::add_in_page(base, index as u8)
     } else {
         base.wrapping_add(index)
     };
@@ -77,42 +80,32 @@ pub(crate) fn direct_y(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
     direct_indexed(cpu, sys, access, y)
 }
 
-pub(crate) fn direct_indirect(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let pointer = direct(cpu, sys, Access::Read);
-    let address = sys.read_word(pointer, pointer_wrap(cpu));
+/// Pointer reads and final data accesses have independent wrap rules.
+fn bank_pointer(cpu: &Cpu, sys: &mut System, access: Access, pointer: u32, wrap: Wrap) -> u32 {
+    let address = sys.read_word(pointer, wrap);
     if access.updates_bus() {
         sys.open_bus = (address >> 8) as u8;
     }
     u32::from(cpu.db) << 16 | u32::from(address)
 }
 
-fn indexed_indirect_y(cpu: &mut Cpu, sys: &mut System, access: Access, pointer: u32) -> u32 {
-    let base = sys.read_word(pointer, pointer_wrap(cpu));
-    if access.updates_bus() {
-        sys.open_bus = (base >> 8) as u8;
-    }
-    let y = cpu.y;
-    if access.is_write() || !cpu.ix() || page_crossed(base as u8, y as u8) {
-        sys.tick(6);
-    }
-    (u32::from(cpu.db) << 16 | u32::from(base)).wrapping_add(u32::from(y))
+pub(crate) fn direct_indirect(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
+    let pointer = direct(cpu, sys, Access::Read);
+    bank_pointer(cpu, sys, access, pointer, pointer_wrap(cpu))
 }
 
 pub(crate) fn direct_indirect_y(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let pointer = direct(cpu, sys, Access::Read);
-    indexed_indirect_y(cpu, sys, access, pointer)
+    let base = direct_indirect(cpu, sys, access);
+    indexed(cpu, sys, access, base, cpu.y)
 }
 
 pub(crate) fn direct_indexed_indirect(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let pointer = direct_indexed(cpu, sys, Access::Read, cpu.x);
-    let address = sys.read_word(pointer, pointer_wrap(cpu));
-    if access.updates_bus() {
-        sys.open_bus = (address >> 8) as u8;
-    }
-    u32::from(cpu.db) << 16 | u32::from(address)
+    let pointer = direct_x(cpu, sys, Access::Read);
+    bank_pointer(cpu, sys, access, pointer, pointer_wrap(cpu))
 }
 
-fn indirect_long(sys: &mut System, _access: Access, pointer: u32) -> u32 {
+// Long pointers latch both the high byte and bank even for stores.
+fn indirect_long(sys: &mut System, pointer: u32) -> u32 {
     let low = u32::from(sys.read_word(pointer, Wrap::None));
     sys.open_bus = (low >> 8) as u8;
     let bank = sys.read(pointer + 2);
@@ -120,14 +113,13 @@ fn indirect_long(sys: &mut System, _access: Access, pointer: u32) -> u32 {
     u32::from(bank) << 16 | low
 }
 
-pub(crate) fn direct_indirect_long(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
+pub(crate) fn direct_indirect_long(cpu: &mut Cpu, sys: &mut System, _access: Access) -> u32 {
     let pointer = direct(cpu, sys, Access::Read);
-    indirect_long(sys, access, pointer)
+    indirect_long(sys, pointer)
 }
 
 pub(crate) fn direct_indirect_long_y(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let pointer = direct(cpu, sys, Access::Read);
-    let base = indirect_long(sys, access, pointer);
+    let base = direct_indirect_long(cpu, sys, access);
     base.wrapping_add(u32::from(cpu.y))
 }
 
@@ -136,28 +128,14 @@ pub(crate) fn absolute(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
     u32::from(cpu.db) << 16 | u32::from(immediate16(cpu, sys, access))
 }
 
-#[inline(always)]
-fn absolute_indexed(cpu: &mut Cpu, sys: &mut System, access: Access, index: u16) -> u32 {
-    let base = u32::from(cpu.db) << 16 | u32::from(immediate16(cpu, sys, access));
-    let extra = if cpu.ix() {
-        access.is_write() || page_crossed(base as u8, index as u8)
-    } else {
-        true
-    };
-    if extra {
-        sys.tick(6);
-    }
-    base.wrapping_add(u32::from(index))
-}
-
 pub(crate) fn absolute_x(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let x = cpu.x;
-    absolute_indexed(cpu, sys, access, x)
+    let base = absolute(cpu, sys, access);
+    indexed(cpu, sys, access, base, cpu.x)
 }
 
 pub(crate) fn absolute_y(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
-    let y = cpu.y;
-    absolute_indexed(cpu, sys, access, y)
+    let base = absolute(cpu, sys, access);
+    indexed(cpu, sys, access, base, cpu.y)
 }
 
 pub(crate) fn long(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
@@ -190,11 +168,8 @@ pub(crate) fn stack_relative(cpu: &mut Cpu, sys: &mut System, access: Access) ->
 
 pub(crate) fn stack_relative_indirect_y(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
     let pointer = stack_relative(cpu, sys, Access::Read);
-    let base = sys.read_word(pointer, Wrap::None);
-    if access.updates_bus() {
-        sys.open_bus = (base >> 8) as u8;
-    }
-    (u32::from(cpu.db) << 16 | u32::from(base)).wrapping_add(u32::from(cpu.y))
+    let base = bank_pointer(cpu, sys, access, pointer, Wrap::None);
+    base.wrapping_add(u32::from(cpu.y))
 }
 
 pub(crate) fn absolute_indirect(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
@@ -219,7 +194,7 @@ pub(crate) fn absolute_indexed_indirect(cpu: &mut Cpu, sys: &mut System, _access
 
 pub(crate) fn absolute_indirect_long(cpu: &mut Cpu, sys: &mut System, access: Access) -> u32 {
     let pointer = u32::from(immediate16(cpu, sys, access));
-    indirect_long(sys, access, pointer)
+    indirect_long(sys, pointer)
 }
 
 /// Branch target relative to the operand that was just fetched.

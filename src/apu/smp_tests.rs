@@ -285,6 +285,141 @@ fn decimal_adjust_preserves_half_carry_and_handles_invalid_digits() {
 }
 
 #[test]
+fn indirect_pointer_wraps_in_the_selected_page_before_absolute_indexing() {
+    // (opcode, operand, Y-indexed, store). X=2 makes $fd+X land at $ff.
+    for (opcode, operand, indexed_y, store) in [
+        (0x07, 0xfd, false, false), // OR A,[dp+X]
+        (0x17, 0xff, true, false),  // OR A,[dp]+Y
+        (0xe7, 0xfd, false, false),
+        (0xf7, 0xff, true, false),
+        (0xc7, 0xfd, false, true),
+        (0xd7, 0xff, true, true),
+    ] {
+        for page in [0, P] {
+            let (mut cpu, mut bus) = fixture(opcode, operand);
+            cpu.psw = page;
+            cpu.a = if store { 0xa5 } else { 0 };
+            // Page zero's $ff is a read-to-clear timer, not RAM.
+            bus.timers[2].enable = false;
+            bus.timers[2].stage3 = 0x0e;
+            bus.ram[0x1ff] = 0xfe;
+            bus.ram[0] = 0x31;
+            bus.ram[0x100] = 0x42;
+            let base = if page == 0 { 0x310e } else { 0x42fe };
+            let target = base + if indexed_y { 3 } else { 0 };
+            bus.ram[target] = 0x59;
+            run_single_cycles(&mut cpu, &mut bus, if store { 7 } else { 6 });
+            assert_eq!((cpu.step, cpu.clock), (0, 0));
+            let value = if store { bus.ram[target] } else { cpu.a };
+            assert_eq!(
+                value,
+                if store { 0xa5 } else { 0x59 },
+                "{opcode:02x}, P={page}"
+            );
+            assert_eq!(bus.timers[2].stage3, if page == 0 { 0 } else { 0x0e });
+        }
+    }
+}
+
+#[test]
+fn indirect_stores_latch_each_pointer_byte_then_dummy_read_before_writing() {
+    // [dp+X] idles before the pointer fetch; [dp]+Y idles after it.
+    for (opcode, operand, low, first) in [(0xc7, 0xf2, 0xf4, 4u8), (0xd7, 0xf4, 0xf1, 3)] {
+        let (mut cpu, mut bus) = fixture(opcode, operand);
+        bus.cpu_ports[0] = low;
+        cpu.run(i64::from(first), &mut bus);
+        // The pointer low byte has been consumed. The dummy read sees new data.
+        bus.cpu_ports[0] = 0x66;
+        bus.cpu_ports[1] = 0;
+        run_single_cycles(&mut cpu, &mut bus, 7 - i64::from(first));
+        assert_eq!(
+            bus.trace.unwrap().events,
+            [
+                (13 + u64::from(first), false, 0xf4, low),
+                (14 + u64::from(first), false, 0xf5, 0),
+                (19, false, 0xf4, 0x66),
+                (20, true, 0xf4, 0xa5),
+            ],
+            "opcode {opcode:02x}"
+        );
+    }
+}
+
+#[test]
+fn absolute_jump_pointer_crosses_pages_and_wraps_at_end_of_ram() {
+    for base in [0x00fdu16, 0xfffd] {
+        let [lo, hi] = base.to_le_bytes();
+        let (mut cpu, mut bus) = fixture(0x1f, lo);
+        bus.ram[0x202] = hi;
+        // X=2. The low byte at $00ff is the timer output, not RAM.
+        bus.timers[2].enable = false;
+        bus.timers[2].stage3 = 9;
+        bus.ram[0xffff] = 9;
+        bus.ram[0x100] = 0x31;
+        bus.ram[0] = 0x42;
+        cpu.run(6, &mut bus);
+        assert_eq!(cpu.pc, if hi == 0 { 0x3109 } else { 0x4209 });
+    }
+}
+
+#[test]
+fn word_accesses_preserve_idle_dummy_and_interleaved_write_cycles() {
+    let low = (16, false, 0xf4, 0x37);
+    let high = |cycle| (cycle, false, 0xf5, 0x91);
+    for (opcode, cycles, events) in [
+        (0x5a, 4, vec![low, high(17)]), // CMPW
+        (0x7a, 5, vec![low, high(18)]), // ADDW
+        (0x9a, 5, vec![low, high(18)]), // SUBW
+        (0xba, 5, vec![low, high(18)]), // MOVW YA,dp
+        (
+            0xda,
+            5,
+            vec![low, (17, true, 0xf4, 0xa5), (18, true, 0xf5, 3)],
+        ),
+        (
+            0x1a,
+            6,
+            vec![
+                low,
+                (17, true, 0xf4, 0x36),
+                high(18),
+                (19, true, 0xf5, 0x91),
+            ],
+        ),
+        (
+            0x3a,
+            6,
+            vec![
+                low,
+                (17, true, 0xf4, 0x38),
+                high(18),
+                (19, true, 0xf5, 0x91),
+            ],
+        ),
+    ] {
+        let (mut cpu, mut bus) = fixture(opcode, 0xf4);
+        run_single_cycles(&mut cpu, &mut bus, cycles);
+        assert_eq!((cpu.clock, cpu.step), (0, 0));
+        assert_eq!(bus.trace.unwrap().events, events, "opcode {opcode:02x}");
+    }
+}
+
+#[test]
+fn relocated_word_accesses_wrap_within_page_one() {
+    let (mut cpu, mut bus) = fixture(0xda, 0xff);
+    cpu.psw = P;
+    cpu.a = 0xff;
+    bus.ram[0x202..0x206].copy_from_slice(&[0x3a, 0xff, 0xba, 0xff]);
+    cpu.run(5, &mut bus); // MOVW dp,YA
+    assert_eq!((bus.ram[0x1ff], bus.ram[0x100]), (0xff, 3));
+    cpu.run(6, &mut bus); // INCW dp
+    assert_eq!((bus.ram[0x1ff], bus.ram[0x100]), (0, 4));
+    cpu.run(5, &mut bus); // MOVW YA,dp
+    assert_eq!((cpu.a, cpu.y, cpu.psw), (0, 4, P));
+    assert_eq!(bus.ram[0x200], 0xda);
+}
+
+#[test]
 fn direct_page_pairs_read_source_first_and_compare_never_writes() {
     for (opcode, result) in [
         (0x09, Some(0xb7)), // OR
@@ -305,6 +440,28 @@ fn direct_page_pairs_read_source_first_and_compare_never_writes() {
             assert_eq!(cpu.psw, super::C);
         }
         assert_eq!(bus.trace.unwrap().events, events, "opcode {opcode:02x}");
+    }
+}
+
+#[test]
+fn aliased_memory_operands_still_read_the_timer_twice() {
+    for (opcode, cycles) in [(0x69, 6), (0x79, 5)] {
+        // CMP dp,dp and CMP (X),(Y)
+        for page in [0, P] {
+            let (mut cpu, mut bus) = fixture(opcode, 0xff);
+            cpu.psw = page;
+            cpu.x = 0xff;
+            cpu.y = 0xff;
+            bus.ram[0x202] = 0xff;
+            bus.ram[0x1ff] = 7;
+            bus.timers[2].enable = false;
+            bus.timers[2].stage3 = 7;
+            cpu.run(cycles, &mut bus);
+            // The first timer read clears it, so CMP sees 0 - 7. In page
+            // one both accesses go to ordinary RAM and compare equal.
+            assert_eq!(cpu.psw, if page == 0 { N } else { P | Z | C });
+            assert_eq!(bus.timers[2].stage3, if page == 0 { 0 } else { 7 });
+        }
     }
 }
 

@@ -1,380 +1,212 @@
-//! Column-opcode instruction implementations: the read, read-modify-write
-//! and store families that share the addressing modes (ORA, AND, EOR, ADC,
-//! LDA, CMP, SBC, STA, STX, STY, STZ, ASL, LSR, ROL, ROR, INC, DEC, TSB,
-//! TRB, BIT, CPX, CPY).
-//!
-//! Each instruction mirrors the bus cycle sequence of the 5A22: operand
-//! fetches, dummy cycles and the operand access are charged to the
-//! scheduler in the order the hardware performs them.
+//! Memory operands and register operations. Each mode resolves exactly once,
+//! before the data transfer. The bus owns split accesses at mapping boundaries.
 
-use super::addr::{self};
+use super::addr;
 use super::{Access, Cpu, DECIMAL, ZERO};
 use crate::bus::Wrap;
 use crate::system::System;
 use retroflux_cpu::Word;
 
-pub(super) type AddrFn = fn(&mut Cpu, &mut System, Access) -> u32;
+#[cfg(test)]
 pub(super) type ReadOp = fn(&mut Cpu, u16);
 pub(super) type ModifyOp = fn(&mut Cpu, u16) -> u16;
 
-/// True when a memory operand spans two bytes for this instruction:
-/// accumulator-column opcodes follow the M flag, index-register opcodes
-/// (LDX, LDY, CPX, CPY, STX, STY) the X flag.
-fn wide(cpu: &Cpu, index: bool) -> bool {
-    if index { !cpu.ix() } else { !cpu.m() }
+/// The wrap rule here applies to the data word, not to any pointer used
+/// to reach it. Only direct-page data words stay in bank zero.
+struct Operand {
+    address: u32,
+    wrap: Wrap,
 }
 
-fn read_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap, index: bool, op: ReadOp) {
-    let address = resolve(cpu, sys, Access::Read);
-    if !wide(cpu, index) {
-        let value = sys.read(address);
-        sys.open_bus = value;
-        op(cpu, u16::from(value));
-    } else {
-        let value = sys.read_word(address, wrap);
-        sys.open_bus = (value >> 8) as u8;
-        op(cpu, value);
+impl Operand {
+    fn read(&self, sys: &mut System, byte: bool) -> u16 {
+        if byte {
+            u16::from(sys.read(self.address))
+        } else {
+            sys.read_word(self.address, self.wrap)
+        }
     }
-}
 
-fn modify_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap, op: ModifyOp) {
-    let address = resolve(cpu, sys, Access::Modify);
-    if cpu.m() {
-        let value = sys.read(address);
-        let result = op(cpu, u16::from(value)) as u8;
-        sys.tick(6);
-        sys.write(result, address);
-        sys.open_bus = result;
-        cpu.set_zn8(result);
-    } else {
-        let value = sys.read_word(address, wrap);
+    fn load(self, sys: &mut System, byte: bool) -> u16 {
+        let value = self.read(sys, byte);
+        sys.open_bus = if byte {
+            value as u8
+        } else {
+            (value >> 8) as u8
+        };
+        value
+    }
+
+    fn store(self, sys: &mut System, byte: bool, value: u16) {
+        if byte {
+            sys.write(value as u8, self.address);
+            sys.open_bus = value as u8;
+        } else {
+            sys.write_word(value, self.address, self.wrap);
+            sys.open_bus = (value >> 8) as u8;
+        }
+    }
+
+    // RMW doesn't explicitly latch the data read (the bus may still latch
+    // split reads). Unlike stores, the last byte written is always the low one.
+    fn modify(self, cpu: &mut Cpu, sys: &mut System, op: impl FnOnce(&mut Cpu, u16) -> u16) -> u16 {
+        let byte = cpu.m();
+        let value = self.read(sys, byte);
         let result = op(cpu, value);
         sys.tick(6);
-        sys.write_word_high_first(result, address, wrap);
+        if byte {
+            sys.write(result as u8, self.address);
+        } else {
+            sys.write_word_high_first(result, self.address, self.wrap);
+        }
         sys.open_bus = result as u8;
-        cpu.set_zn16(result);
+        result
     }
 }
 
-fn write_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap, index: bool, value: u16) {
-    let address = resolve(cpu, sys, Access::Write);
-    if !wide(cpu, index) {
-        sys.write(value as u8, address);
-        sys.open_bus = value as u8;
-    } else {
-        // Register stores write the low byte before the high byte.
-        sys.write_word(value, address, wrap);
-        sys.open_bus = (value >> 8) as u8;
-    }
+fn tsb(cpu: &mut Cpu, value: u16) -> u16 {
+    set_zero(cpu, value & cpu.a == 0);
+    value | cpu.a
 }
 
-fn stz_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap) {
-    let address = resolve(cpu, sys, Access::Write);
-    if cpu.m() {
-        sys.write(0, address);
-    } else {
-        sys.write_word(0, address, wrap);
-    }
-    sys.open_bus = 0;
-}
-
-/// Test-and-set: Z from `value & A`, then store `value | A`.
-fn tsb_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap) {
-    let address = resolve(cpu, sys, Access::Modify);
-    let mask = if cpu.m() {
-        u16::from(cpu.a as u8)
-    } else {
-        cpu.a
-    };
-    let value = read_operand(cpu, sys, address, wrap);
-    set_zero(cpu, value & mask == 0);
-    let result = value | mask;
-    sys.tick(6);
-    write_result(cpu, sys, result, address, wrap);
-}
-
-/// Test-and-reset: Z from `value & A`, then store `value & !A`.
-fn trb_op(cpu: &mut Cpu, sys: &mut System, resolve: AddrFn, wrap: Wrap) {
-    let address = resolve(cpu, sys, Access::Modify);
-    let mask = if cpu.m() {
-        u16::from(cpu.a as u8)
-    } else {
-        cpu.a
-    };
-    let value = read_operand(cpu, sys, address, wrap);
-    set_zero(cpu, value & mask == 0);
-    let result = value & !mask;
-    sys.tick(6);
-    write_result(cpu, sys, result, address, wrap);
-}
-
-fn read_operand(cpu: &Cpu, sys: &mut System, address: u32, wrap: Wrap) -> u16 {
-    if cpu.m() {
-        u16::from(sys.read(address))
-    } else {
-        sys.read_word(address, wrap)
-    }
-}
-
-fn write_result(cpu: &Cpu, sys: &mut System, result: u16, address: u32, wrap: Wrap) {
-    if cpu.m() {
-        sys.write(result as u8, address);
-    } else {
-        sys.write_word_high_first(result, address, wrap);
-    }
-    sys.open_bus = result as u8;
+fn trb(cpu: &mut Cpu, value: u16) -> u16 {
+    set_zero(cpu, value & cpu.a == 0);
+    value & !cpu.a
 }
 
 fn set_zero(cpu: &mut Cpu, value: bool) {
     cpu.p = (cpu.p & !ZERO) | if value { ZERO } else { 0 };
 }
 
-macro_rules! read_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr, $index:expr, $op:ident);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { read_op(cpu, sys, $resolve, $wrap, $index, $op) })*
+// Bind each data wrap once. The decoder calls these handlers directly;
+// neither the resolver nor the register operation needs a function pointer.
+macro_rules! memory_mode {
+    ($mode:ident, $wrap:ident;
+        $(read $width:ident { $($load:ident: $op:ident),+ })*
+        $(store $size:ident { $($store:ident: $reg:ident),+ })*
+        $(zero $zero:ident;)?
+        $(modify { $($modify:ident: $change:ident),+ })?
+        $(test { $($test:ident: $bits:ident),+ })?
+    ) => {
+        fn $mode(cpu: &mut Cpu, sys: &mut System, access: Access) -> Operand {
+            Operand { address: addr::$mode(cpu, sys, access), wrap: Wrap::$wrap }
+        }
+        $($(
+            pub(super) fn $load(cpu: &mut Cpu, sys: &mut System) {
+                let operand = $mode(cpu, sys, Access::Read);
+                let value = operand.load(sys, cpu.$width());
+                $op(cpu, value);
+            }
+        )+)*
+        $($(
+            pub(super) fn $store(cpu: &mut Cpu, sys: &mut System) {
+                let operand = $mode(cpu, sys, Access::Write);
+                operand.store(sys, cpu.$size(), cpu.$reg);
+            }
+        )+)*
+        $(
+            pub(super) fn $zero(cpu: &mut Cpu, sys: &mut System) {
+                let operand = $mode(cpu, sys, Access::Write);
+                operand.store(sys, cpu.m(), 0);
+            }
+        )?
+        $($(
+            pub(super) fn $modify(cpu: &mut Cpu, sys: &mut System) {
+                let operand = $mode(cpu, sys, Access::Modify);
+                let result = operand.modify(cpu, sys, $change);
+                if cpu.m() {
+                    cpu.set_zn8(result as u8);
+                } else {
+                    cpu.set_zn16(result);
+                }
+            }
+        )+)?
+        $($(
+            pub(super) fn $test(cpu: &mut Cpu, sys: &mut System) {
+                let operand = $mode(cpu, sys, Access::Modify);
+                operand.modify(cpu, sys, $bits);
+            }
+        )+)?
     };
 }
 
-macro_rules! modify_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr, $op:ident);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { modify_op(cpu, sys, $resolve, $wrap, $op) })*
-    };
+memory_mode! { direct, Bank;
+    read m { ora_d: ora, and_d: and, eor_d: eor, adc_d: adc, lda_d: lda, cmp_d: cmp_a, sbc_d: sbc, bit_d: bit }
+    read ix { ldx_d: ldx, ldy_d: ldy, cpx_d: cmp_x, cpy_d: cmp_y }
+    store m { sta_d: a }
+    store ix { stx_d: x, sty_d: y }
+    zero stz_d;
+    modify { asl_d: asl, lsr_d: lsr, rol_d: rol, ror_d: ror, inc_d: inc, dec_d: dec }
+    test { tsb_d: tsb, trb_d: trb }
 }
-
-macro_rules! write_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr, $index:expr, $value:ident);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { write_op(cpu, sys, $resolve, $wrap, $index, cpu.$value) })*
-    };
+memory_mode! { direct_x, Bank;
+    read m { ora_dx: ora, and_dx: and, eor_dx: eor, adc_dx: adc, lda_dx: lda, cmp_dx: cmp_a, sbc_dx: sbc, bit_dx: bit }
+    read ix { ldy_dx: ldy }
+    store m { sta_dx: a }
+    store ix { sty_dx: y }
+    zero stz_dx;
+    modify { asl_dx: asl, lsr_dx: lsr, rol_dx: rol, ror_dx: ror, inc_dx: inc, dec_dx: dec }
 }
-
-macro_rules! stz_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { stz_op(cpu, sys, $resolve, $wrap) })*
-    };
+memory_mode! { direct_y, Bank;
+    read ix { ldx_dy: ldx }
+    store ix { stx_dy: x }
 }
-
-macro_rules! tsb_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { tsb_op(cpu, sys, $resolve, $wrap) })*
-    };
+memory_mode! { direct_indirect, None;
+    read m { ora_di: ora, and_di: and, eor_di: eor, adc_di: adc, lda_di: lda, cmp_di: cmp_a, sbc_di: sbc }
+    store m { sta_di: a }
 }
-
-macro_rules! trb_ops {
-    ($($name:ident = ($resolve:path, $wrap:expr);)*) => {
-        $(pub(super) fn $name(cpu: &mut Cpu, sys: &mut System) { trb_op(cpu, sys, $resolve, $wrap) })*
-    };
+memory_mode! { direct_indexed_indirect, None;
+    read m { ora_dix: ora, and_dix: and, eor_dix: eor, adc_dix: adc, lda_dix: lda, cmp_dix: cmp_a, sbc_dix: sbc }
+    store m { sta_dix: a }
 }
-
-use Wrap::{Bank as B, None as N};
-
-// ORA
-read_ops! {
-    ora_dix = (addr::direct_indexed_indirect, N, false, ora);
-    ora_dsy = (addr::stack_relative_indirect_y, N, false, ora);
-    ora_s = (addr::stack_relative, N, false, ora);
-    ora_d = (addr::direct, B, false, ora);
-    ora_diy = (addr::direct_indirect_y, N, false, ora);
-    ora_di = (addr::direct_indirect, N, false, ora);
-    ora_dil = (addr::direct_indirect_long, N, false, ora);
-    ora_dx = (addr::direct_x, B, false, ora);
-    ora_dily = (addr::direct_indirect_long_y, N, false, ora);
-    ora_abs = (addr::absolute, N, false, ora);
-    ora_absy = (addr::absolute_y, N, false, ora);
-    ora_absx = (addr::absolute_x, N, false, ora);
-    ora_long = (addr::long, N, false, ora);
-    ora_longx = (addr::long_x, N, false, ora);
+memory_mode! { direct_indirect_y, None;
+    read m { ora_diy: ora, and_diy: and, eor_diy: eor, adc_diy: adc, lda_diy: lda, cmp_diy: cmp_a, sbc_diy: sbc }
+    store m { sta_diy: a }
 }
-// AND
-read_ops! {
-    and_dix = (addr::direct_indexed_indirect, N, false, and);
-    and_dsy = (addr::stack_relative_indirect_y, N, false, and);
-    and_s = (addr::stack_relative, N, false, and);
-    and_d = (addr::direct, B, false, and);
-    and_diy = (addr::direct_indirect_y, N, false, and);
-    and_di = (addr::direct_indirect, N, false, and);
-    and_dil = (addr::direct_indirect_long, N, false, and);
-    and_dx = (addr::direct_x, B, false, and);
-    and_dily = (addr::direct_indirect_long_y, N, false, and);
-    and_abs = (addr::absolute, N, false, and);
-    and_absy = (addr::absolute_y, N, false, and);
-    and_absx = (addr::absolute_x, N, false, and);
-    and_long = (addr::long, N, false, and);
-    and_longx = (addr::long_x, N, false, and);
+memory_mode! { direct_indirect_long, None;
+    read m { ora_dil: ora, and_dil: and, eor_dil: eor, adc_dil: adc, lda_dil: lda, cmp_dil: cmp_a, sbc_dil: sbc }
+    store m { sta_dil: a }
 }
-// EOR
-read_ops! {
-    eor_dix = (addr::direct_indexed_indirect, N, false, eor);
-    eor_dsy = (addr::stack_relative_indirect_y, N, false, eor);
-    eor_s = (addr::stack_relative, N, false, eor);
-    eor_d = (addr::direct, B, false, eor);
-    eor_diy = (addr::direct_indirect_y, N, false, eor);
-    eor_di = (addr::direct_indirect, N, false, eor);
-    eor_dil = (addr::direct_indirect_long, N, false, eor);
-    eor_dx = (addr::direct_x, B, false, eor);
-    eor_dily = (addr::direct_indirect_long_y, N, false, eor);
-    eor_abs = (addr::absolute, N, false, eor);
-    eor_absy = (addr::absolute_y, N, false, eor);
-    eor_absx = (addr::absolute_x, N, false, eor);
-    eor_long = (addr::long, N, false, eor);
-    eor_longx = (addr::long_x, N, false, eor);
+memory_mode! { direct_indirect_long_y, None;
+    read m { ora_dily: ora, and_dily: and, eor_dily: eor, adc_dily: adc, lda_dily: lda, cmp_dily: cmp_a, sbc_dily: sbc }
+    store m { sta_dily: a }
 }
-// ADC
-read_ops! {
-    adc_dix = (addr::direct_indexed_indirect, N, false, adc);
-    adc_dsy = (addr::stack_relative_indirect_y, N, false, adc);
-    adc_s = (addr::stack_relative, N, false, adc);
-    adc_d = (addr::direct, B, false, adc);
-    adc_diy = (addr::direct_indirect_y, N, false, adc);
-    adc_di = (addr::direct_indirect, N, false, adc);
-    adc_dil = (addr::direct_indirect_long, N, false, adc);
-    adc_dx = (addr::direct_x, B, false, adc);
-    adc_dily = (addr::direct_indirect_long_y, N, false, adc);
-    adc_abs = (addr::absolute, N, false, adc);
-    adc_absy = (addr::absolute_y, N, false, adc);
-    adc_absx = (addr::absolute_x, N, false, adc);
-    adc_long = (addr::long, N, false, adc);
-    adc_longx = (addr::long_x, N, false, adc);
+memory_mode! { absolute, None;
+    read m { ora_abs: ora, and_abs: and, eor_abs: eor, adc_abs: adc, lda_abs: lda, cmp_abs: cmp_a, sbc_abs: sbc, bit_abs: bit }
+    read ix { ldx_abs: ldx, ldy_abs: ldy, cpx_abs: cmp_x, cpy_abs: cmp_y }
+    store m { sta_abs: a }
+    store ix { stx_abs: x, sty_abs: y }
+    zero stz_abs;
+    modify { asl_abs: asl, lsr_abs: lsr, rol_abs: rol, ror_abs: ror, inc_abs: inc, dec_abs: dec }
+    test { tsb_abs: tsb, trb_abs: trb }
 }
-// LDA
-read_ops! {
-    lda_dix = (addr::direct_indexed_indirect, N, false, lda);
-    lda_dsy = (addr::stack_relative_indirect_y, N, false, lda);
-    lda_s = (addr::stack_relative, N, false, lda);
-    lda_d = (addr::direct, B, false, lda);
-    lda_diy = (addr::direct_indirect_y, N, false, lda);
-    lda_di = (addr::direct_indirect, N, false, lda);
-    lda_dil = (addr::direct_indirect_long, N, false, lda);
-    lda_dx = (addr::direct_x, B, false, lda);
-    lda_dily = (addr::direct_indirect_long_y, N, false, lda);
-    lda_abs = (addr::absolute, N, false, lda);
-    lda_absy = (addr::absolute_y, N, false, lda);
-    lda_absx = (addr::absolute_x, N, false, lda);
-    lda_long = (addr::long, N, false, lda);
-    lda_longx = (addr::long_x, N, false, lda);
+memory_mode! { absolute_x, None;
+    read m { ora_absx: ora, and_absx: and, eor_absx: eor, adc_absx: adc, lda_absx: lda, cmp_absx: cmp_a, sbc_absx: sbc, bit_absx: bit }
+    read ix { ldy_absx: ldy }
+    store m { sta_absx: a }
+    zero stz_absx;
+    modify { asl_absx: asl, lsr_absx: lsr, rol_absx: rol, ror_absx: ror, inc_absx: inc, dec_absx: dec }
 }
-// CMP
-read_ops! {
-    cmp_dix = (addr::direct_indexed_indirect, N, false, cmp_a);
-    cmp_dsy = (addr::stack_relative_indirect_y, N, false, cmp_a);
-    cmp_s = (addr::stack_relative, N, false, cmp_a);
-    cmp_d = (addr::direct, B, false, cmp_a);
-    cmp_diy = (addr::direct_indirect_y, N, false, cmp_a);
-    cmp_di = (addr::direct_indirect, N, false, cmp_a);
-    cmp_dil = (addr::direct_indirect_long, N, false, cmp_a);
-    cmp_dx = (addr::direct_x, B, false, cmp_a);
-    cmp_dily = (addr::direct_indirect_long_y, N, false, cmp_a);
-    cmp_abs = (addr::absolute, N, false, cmp_a);
-    cmp_absy = (addr::absolute_y, N, false, cmp_a);
-    cmp_absx = (addr::absolute_x, N, false, cmp_a);
-    cmp_long = (addr::long, N, false, cmp_a);
-    cmp_longx = (addr::long_x, N, false, cmp_a);
+memory_mode! { absolute_y, None;
+    read m { ora_absy: ora, and_absy: and, eor_absy: eor, adc_absy: adc, lda_absy: lda, cmp_absy: cmp_a, sbc_absy: sbc }
+    read ix { ldx_absy: ldx }
+    store m { sta_absy: a }
 }
-// SBC
-read_ops! {
-    sbc_dix = (addr::direct_indexed_indirect, N, false, sbc);
-    sbc_dsy = (addr::stack_relative_indirect_y, N, false, sbc);
-    sbc_s = (addr::stack_relative, N, false, sbc);
-    sbc_d = (addr::direct, B, false, sbc);
-    sbc_diy = (addr::direct_indirect_y, N, false, sbc);
-    sbc_di = (addr::direct_indirect, N, false, sbc);
-    sbc_dil = (addr::direct_indirect_long, N, false, sbc);
-    sbc_dx = (addr::direct_x, B, false, sbc);
-    sbc_dily = (addr::direct_indirect_long_y, N, false, sbc);
-    sbc_abs = (addr::absolute, N, false, sbc);
-    sbc_absy = (addr::absolute_y, N, false, sbc);
-    sbc_absx = (addr::absolute_x, N, false, sbc);
-    sbc_long = (addr::long, N, false, sbc);
-    sbc_longx = (addr::long_x, N, false, sbc);
+memory_mode! { long, None;
+    read m { ora_long: ora, and_long: and, eor_long: eor, adc_long: adc, lda_long: lda, cmp_long: cmp_a, sbc_long: sbc }
+    store m { sta_long: a }
 }
-// STA
-write_ops! {
-    sta_dix = (addr::direct_indexed_indirect, N, false, a);
-    sta_dsy = (addr::stack_relative_indirect_y, N, false, a);
-    sta_s = (addr::stack_relative, N, false, a);
-    sta_d = (addr::direct, B, false, a);
-    sta_diy = (addr::direct_indirect_y, N, false, a);
-    sta_di = (addr::direct_indirect, N, false, a);
-    sta_dil = (addr::direct_indirect_long, N, false, a);
-    sta_dx = (addr::direct_x, B, false, a);
-    sta_dily = (addr::direct_indirect_long_y, N, false, a);
-    sta_abs = (addr::absolute, N, false, a);
-    sta_absy = (addr::absolute_y, N, false, a);
-    sta_absx = (addr::absolute_x, N, false, a);
-    sta_long = (addr::long, N, false, a);
-    sta_longx = (addr::long_x, N, false, a);
+memory_mode! { long_x, None;
+    read m { ora_longx: ora, and_longx: and, eor_longx: eor, adc_longx: adc, lda_longx: lda, cmp_longx: cmp_a, sbc_longx: sbc }
+    store m { sta_longx: a }
 }
-// STX / STY
-write_ops! {
-    stx_d = (addr::direct, B, true, x);
-    stx_dy = (addr::direct_y, B, true, x);
-    stx_abs = (addr::absolute, N, true, x);
-    sty_d = (addr::direct, B, true, y);
-    sty_dx = (addr::direct_x, B, true, y);
-    sty_abs = (addr::absolute, N, true, y);
+memory_mode! { stack_relative, None;
+    read m { ora_s: ora, and_s: and, eor_s: eor, adc_s: adc, lda_s: lda, cmp_s: cmp_a, sbc_s: sbc }
+    store m { sta_s: a }
 }
-// STZ
-stz_ops! {
-    stz_d = (addr::direct, B);
-    stz_dx = (addr::direct_x, B);
-    stz_abs = (addr::absolute, N);
-    stz_absx = (addr::absolute_x, N);
-}
-// ASL / LSR / ROL / ROR / INC / DEC
-modify_ops! {
-    asl_d = (addr::direct, B, asl);
-    asl_dx = (addr::direct_x, B, asl);
-    asl_abs = (addr::absolute, N, asl);
-    asl_absx = (addr::absolute_x, N, asl);
-    lsr_d = (addr::direct, B, lsr);
-    lsr_dx = (addr::direct_x, B, lsr);
-    lsr_abs = (addr::absolute, N, lsr);
-    lsr_absx = (addr::absolute_x, N, lsr);
-    rol_d = (addr::direct, B, rol);
-    rol_dx = (addr::direct_x, B, rol);
-    rol_abs = (addr::absolute, N, rol);
-    rol_absx = (addr::absolute_x, N, rol);
-    ror_d = (addr::direct, B, ror);
-    ror_dx = (addr::direct_x, B, ror);
-    ror_abs = (addr::absolute, N, ror);
-    ror_absx = (addr::absolute_x, N, ror);
-    inc_d = (addr::direct, B, inc);
-    inc_dx = (addr::direct_x, B, inc);
-    inc_abs = (addr::absolute, N, inc);
-    inc_absx = (addr::absolute_x, N, inc);
-    dec_d = (addr::direct, B, dec);
-    dec_dx = (addr::direct_x, B, dec);
-    dec_abs = (addr::absolute, N, dec);
-    dec_absx = (addr::absolute_x, N, dec);
-}
-tsb_ops! {
-    tsb_d = (addr::direct, B);
-    tsb_abs = (addr::absolute, N);
-}
-trb_ops! {
-    trb_d = (addr::direct, B);
-    trb_abs = (addr::absolute, N);
-}
-// BIT (memory forms only; the immediate form lives in ops_implied).
-read_ops! {
-    bit_d = (addr::direct, B, false, bit);
-    bit_dx = (addr::direct_x, B, false, bit);
-    bit_abs = (addr::absolute, N, false, bit);
-    bit_absx = (addr::absolute_x, N, false, bit);
-}
-// LDX / LDY / CPX / CPY (index-width reads).
-read_ops! {
-    ldx_d = (addr::direct, B, true, ldx);
-    ldx_dy = (addr::direct_y, B, true, ldx);
-    ldx_abs = (addr::absolute, N, true, ldx);
-    ldx_absy = (addr::absolute_y, N, true, ldx);
-    ldy_d = (addr::direct, B, true, ldy);
-    ldy_dx = (addr::direct_x, B, true, ldy);
-    ldy_abs = (addr::absolute, N, true, ldy);
-    ldy_absx = (addr::absolute_x, N, true, ldy);
-    cpx_d = (addr::direct, B, true, cmp_x);
-    cpx_abs = (addr::absolute, N, true, cmp_x);
-    cpy_d = (addr::direct, B, true, cmp_y);
-    cpy_abs = (addr::absolute, N, true, cmp_y);
+memory_mode! { stack_relative_indirect_y, None;
+    read m { ora_dsy: ora, and_dsy: and, eor_dsy: eor, adc_dsy: adc, lda_dsy: lda, cmp_dsy: cmp_a, sbc_dsy: sbc }
+    store m { sta_dsy: a }
 }
 
 /* Register operations on a fetched value ***********************************/

@@ -447,6 +447,140 @@ fn word_stores_write_the_low_byte_first() {
 }
 
 #[test]
+fn byte_tsb_trb_ignore_the_hidden_accumulator_byte() {
+    for (opcode, a, expected, zero) in [
+        (0x0c, 0x3300, 0x33, true),
+        (0x1c, 0x3300, 0x33, true),
+        (0x0c, 0x3305, 0x37, false),
+        (0x1c, 0x3305, 0x32, false),
+    ] {
+        let (cpu, sys) = run_at(
+            0x100,
+            |cpu, sys| {
+                cpu.p |= MEMORY;
+                cpu.a = a;
+                sys.wram[0x300..0x302].copy_from_slice(&[0x33, 0xaa]);
+            },
+            &[opcode, 0, 3],
+        );
+        assert_eq!(cpu.p & ZERO != 0, zero);
+        assert_eq!(cpu.a, a);
+        assert_eq!(&sys.wram[0x300..0x302], &[expected, 0xaa]);
+    }
+}
+
+#[test]
+fn word_modifies_read_then_redirect_the_wram_port_before_writing_data() {
+    // Reading $2180 advances the port into page 3. Write-only $2181 reads
+    // the last operand byte ($21) off the CPU bus. Writing the result high
+    // byte to $2181 then redirects the low-byte write within page 3.
+    for (opcode, result) in [(0xee, 0x2141), (0x0c, 0x3343), (0x1c, 0x0040)] {
+        let (cpu, sys) = run_at(
+            0x100,
+            |cpu, sys| {
+                cpu.e = false;
+                cpu.p &= !MEMORY;
+                cpu.p |= NEGATIVE | OVERFLOW | ZERO;
+                cpu.a = 0x3303;
+                sys.ppu.wram = 0x2ff;
+                sys.wram[0x2ff] = 0x40;
+            },
+            &[opcode, 0x80, 0x21],
+        );
+        let target = 0x300 | (result >> 8);
+        assert_eq!(sys.wram[target], result as u8, "{opcode:02x}");
+        assert_eq!(sys.ppu.wram, target as u32 + 1);
+        assert_eq!(sys.open_bus, result as u8);
+        let expected = if opcode == 0xee {
+            OVERFLOW
+        } else {
+            OVERFLOW | NEGATIVE
+        };
+        assert_eq!(cpu.p & (NEGATIVE | OVERFLOW | ZERO), expected);
+    }
+}
+
+#[test]
+fn indexed_bank_carry_and_penalties_depend_on_the_address_source() {
+    // DB:$ffff + 1 reaches the next WRAM bank. Long pointers provide
+    // their own bank, and stack-relative indirection wraps S+d first.
+    for (code, slow_bytes, internal) in [
+        (&[0xbd, 0xff, 0xff][..], 4, 1),   // abs,X
+        (&[0xb9, 0xff, 0xff], 4, 1),       // abs,Y
+        (&[0xb1, 0x40], 5, 1),             // (d),Y
+        (&[0xb3, 0x41], 5, 1),             // (d,S),Y
+        (&[0xb7, 0x40], 6, 0),             // [d],Y
+        (&[0xbf, 0xff, 0xff, 0x7e], 5, 0), // long,X
+    ] {
+        let mut start = 0;
+        let (cpu, sys) = run_at(
+            0x100,
+            |cpu, sys| {
+                start = sys.clock.absolute;
+                cpu.e = false;
+                cpu.db = if matches!(code[0], 0xb7 | 0xbf) {
+                    0
+                } else {
+                    0x7e
+                };
+                cpu.sp = 0xffff;
+                cpu.x = 1;
+                cpu.y = 1;
+                sys.wram[0x40..0x43].copy_from_slice(&[0xff, 0xff, 0x7e]);
+                sys.wram[0x10000] = 0x5a;
+            },
+            code,
+        );
+        assert_eq!(cpu.a, 0x5a, "{code:02x?}");
+        assert_eq!(
+            sys.clock.absolute - start,
+            slow_bytes * 8 + internal * 6,
+            "{code:02x?}"
+        );
+    }
+}
+
+#[test]
+fn direct_indexing_before_and_after_the_pointer_has_distinct_costs() {
+    // ($fe,X) reaches the pointer at $04ff; its high byte wraps to
+    // $0400 in emulation. ($fe),Y instead adds Y to the fetched $3410.
+    for (opcode, wide_index, target, extra) in [
+        (0xa1, false, 0x1234, 6),
+        (0x81, false, 0x1234, 6),
+        (0xb1, false, 0x3412, 0),
+        (0x91, false, 0x3412, 6),
+        (0xb1, true, 0x3412, 6),
+    ] {
+        let mut start = 0;
+        let (cpu, sys) = run_at(
+            0x100,
+            |cpu, sys| {
+                start = sys.clock.absolute;
+                if wide_index {
+                    cpu.e = false;
+                    cpu.p &= !INDEX;
+                }
+                cpu.dp = 0x400;
+                cpu.db = 0x7f;
+                cpu.x = 1;
+                cpu.y = 2;
+                cpu.a = 0xc3;
+                sys.wram[0x400] = 0x12;
+                sys.wram[0x4fe..=0x500].copy_from_slice(&[0x10, 0x34, 0x56]);
+                sys.wram[0x10000 + target] = 0x5a;
+            },
+            &[opcode, 0xfe],
+        );
+        if matches!(opcode, 0x81 | 0x91) {
+            assert_eq!(sys.wram[0x10000 + target], 0xc3);
+        } else {
+            assert_eq!(cpu.a, 0x5a);
+        }
+        assert_eq!(sys.clock.absolute - start, 5 * 8 + extra, "{opcode:02x}");
+    }
+}
+
+#[test]
 fn stack_relative_operand_reads_the_stack() {
     // Native mode, 16-bit registers: PHA pushes $1234, then
     // ADC $01,S adds the word at S+1, which is that pushed value.
