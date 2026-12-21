@@ -2,6 +2,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../tests/common/display.rs"]
+mod display;
 
 use retroflux_libretro_export::sys;
 use retroflux_sdk::Content;
@@ -26,6 +28,7 @@ unsafe extern "C" {
     fn retro_serialize(data: *mut c_void, len: usize) -> bool;
     fn retro_unserialize(data: *const c_void, len: usize) -> bool;
     fn retro_run();
+    fn retro_reset();
     fn retro_unload_game();
     fn retro_deinit();
 }
@@ -172,6 +175,83 @@ fn wide_frames_fit_the_advertised_buffer_with_or_without_overscan() {
     run_display_mode(12);
     assert_eq!(REQUEST.get(), Some((256, 512, 239)));
     assert_eq!(SIZE.get(), (512, 239));
+}
+
+#[test]
+fn live_mode_switches_and_reset_keep_the_same_host_save() {
+    let _guard = EXPORT.lock().unwrap();
+    let rom = display::cartridge();
+    let game = sys::retro_game_info {
+        path: ptr::null(),
+        data: rom.as_ptr().cast(),
+        size: rom.len(),
+        meta: ptr::null(),
+    };
+    // SAFETY: serialized calls with live ROM and static callbacks. The host
+    // owns the checked save region from successful load through unload.
+    unsafe {
+        retro_set_environment(Some(environment));
+        retro_set_video_refresh(Some(video));
+        retro_set_audio_sample_batch(Some(audio));
+        retro_set_input_poll(Some(poll));
+        retro_set_input_state(Some(input));
+        retro_init();
+        assert!(retro_load_game(&game));
+        let id = sys::RETRO_MEMORY_SAVE_RAM;
+        assert_eq!(retro_get_memory_size(id), 8192);
+        let ram = retro_get_memory_data(id).cast::<u8>();
+        assert!(!ram.is_null());
+        *ram.add(1) = 40;
+        *ram.add(8191) = 99;
+        for (mode, accept, width, height, request) in [
+            (0, false, 256, 224, None),
+            (8, false, 512, 224, None),
+            (4, false, 256, 224, Some(239)),
+            (12, true, 512, 239, Some(239)),
+            (0, false, 256, 239, Some(224)),
+            (0, true, 256, 224, Some(224)),
+        ] {
+            *ram = mode;
+            ACCEPT.set(accept);
+            REQUEST.set(None);
+            SAMPLES.with_borrow_mut(Vec::clear);
+            retro_run();
+            SIZE.set((0, 0));
+            retro_run();
+            assert_eq!(SIZE.get(), (width, height));
+            assert_eq!(REQUEST.get(), request.map(|h| (256, 512, h)));
+            assert!(SAMPLES.with_borrow(|audio| !audio.is_empty()));
+            PIXELS.with_borrow(|pixels| {
+                assert_eq!(pixels.len(), width as usize * height as usize * 2);
+                let rows = if mode & 4 == 0 { 224 } else { height };
+                let visible = (width * rows * 2) as usize;
+                let red = 0x7800u16.to_ne_bytes();
+                let pattern: &[u8] = if width == 512 {
+                    &[0, 0, red[0], red[1], 0, 0, 0, 0]
+                } else {
+                    &[red[0], red[1], 0, 0]
+                };
+                assert!(
+                    pixels[..visible]
+                        .chunks(pattern.len())
+                        .all(|dots| dots == pattern)
+                );
+                assert!(pixels[visible..].iter().all(|&byte| byte == 0));
+            });
+            assert_eq!(*ram.add(1), 41);
+        }
+        *ram = 12;
+        retro_reset();
+        assert_eq!(retro_get_memory_data(id).cast::<u8>(), ram);
+        assert_eq!(*ram.add(1), 41);
+        retro_run();
+        retro_run();
+        assert_eq!(SIZE.get(), (512, 239));
+        assert_eq!(*ram.add(1), 42);
+        assert_eq!(*ram.add(8191), 99);
+        retro_unload_game();
+        retro_deinit();
+    }
 }
 
 #[test]

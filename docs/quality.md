@@ -19,8 +19,20 @@ window and at the first event that must stop it.
 `cargo test --locked --test parity -- --ignored`. This test loads that trusted
 export and runs the original counter cartridge alongside the native session.
 It compares AV, both pads via WRAM, VRAM, v2 state bytes and battery data
-across restore, reset and a fresh load. The C ABI tests separately check
-rejected geometry. Library tests also check the pre-migration running v2
+across restore, reset and a fresh load. The [C ABI tests](../libretro/src/tests.rs)
+change width and overscan in one load, reject and retry height updates, and
+check that soft reset preserves the host save and its address.
+
+The Retroflux contributors’ [bridge at e069954](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L247-L293)
+compares [nominal modes](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
+With a fixed 256-dot base and 512-dot maximum, width-only changes are local:
+a frontend declining `SET_GEOMETRY` rejects a height change, not hires.
+[Headless tests](../tests/headless.rs) therefore exercise `ExportCore` with a
+restrictive SDK sink. On a width refusal, keep the main dot of each wide pair
+or double each narrow dot, then retry on the next differing picture. This is
+an adapter fallback, not a claim about Snes9x filtering or hardware behavior.
+
+Library tests also check the pre-migration running v2
 snapshot digest and compare the same generated SPC700 handlers under
 single-cycle and batched schedules across timer, port and DSP deadlines.
 

@@ -1,5 +1,8 @@
 //! Headless runs of the native core through the SDK test host.
 
+#[path = "common/display.rs"]
+mod display;
+
 use native_retroflux_snes::Core;
 use retroflux_sdk::{Content, CoreError, Emulator, Step};
 use retroflux_test_host::TestHost;
@@ -273,4 +276,66 @@ fn snapshot_after_long_dma_keeps_the_partial_wide_raster_and_hdma_cursor() {
     assert!(picture.data == resumed.video.last_frame().unwrap().data);
     assert!(live.audio.samples()[start..] == *resumed.audio.samples());
     assert!(live.capture_state().unwrap() == resumed.capture_state().unwrap());
+}
+
+#[test]
+fn export_keeps_the_last_accepted_width_and_retries_after_rejection() {
+    use native_retroflux_snes::ExportCore;
+    use retroflux_core::{AvInfo, AvSink};
+    use retroflux_sdk::NativeSession;
+
+    // The pinned libretro bridge normally accepts width locally. Exercise a
+    // stricter exact-size SDK sink that rejects the first wide pictures.
+    struct FixedWidth(u32);
+    impl AvSink for FixedWidth {
+        fn configure(&mut self, info: AvInfo) -> bool {
+            info.geometry.width == self.0
+        }
+    }
+    let rom = display::cartridge();
+    let content = Content::Bytes(&rom);
+    let recorder = TestHost::<Core>::load(content).unwrap();
+    let mut host = TestHost::from_session(
+        NativeSession::<ExportCore>::load(content).unwrap(),
+        recorder.video,
+        recorder.audio,
+        FixedWidth(256),
+    );
+    let mut save = vec![0; 8192];
+    save[0] = 12; // reject the width but accept overscan
+    host.restore_save_ram(&save).unwrap();
+    host.run_frames(2).unwrap();
+    let narrow = host.video.last_frame().unwrap();
+    assert_eq!((narrow.width, narrow.height), (256, 239));
+    let red = 0x7800u16.to_ne_bytes();
+    assert!(
+        narrow
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&pair| pair == [red[0], red[1], 0, 0])
+    );
+    let before = host.audio.samples().len();
+    host.av.0 = 512;
+    host.run_frames(1).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().width, 512);
+    assert!(host.audio.samples().len() > before);
+
+    save[0] = 0;
+    host.restore_save_ram(&save).unwrap();
+    host.run_frames(2).unwrap();
+    let doubled = host.video.last_frame().unwrap();
+    assert_eq!((doubled.width, doubled.height), (512, 224));
+    assert!(
+        doubled
+            .data
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .all(|&pair| pair == [red[0], red[1], red[0], red[1], 0, 0, 0, 0])
+    );
+    host.av.0 = 256;
+    host.run_frames(1).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().width, 256);
 }

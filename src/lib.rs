@@ -30,6 +30,7 @@ use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
     Region, Step, StereoSample,
 };
+use std::borrow::Cow;
 use system::System;
 
 /// Frame rate of the NTSC video system.
@@ -242,10 +243,9 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
             if EXACT_WIDTH && picture.width as u32 != self.presented_width {
                 let mut next = self.av_info();
                 next.geometry.width = picture.width as u32;
-                if !frame.configure(next) {
-                    return Err("exporter rejected SNES raster width".into());
+                if frame.configure(next) {
+                    self.presented_width = next.geometry.width;
                 }
-                self.presented_width = next.geometry.width;
             }
             if picture.height != self.presented_height {
                 let mut next = self.av_info();
@@ -254,22 +254,13 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
                     self.presented_height = picture.height;
                 }
             }
-            // If the host rejected a height change, crop or blank bottom rows.
-            let visible = picture.width * self.presented_height as usize;
-            let mut padded;
-            let pixels = if let Some(rows) = picture.pixels.get(..visible) {
-                rows
+            let width = if EXACT_WIDTH {
+                self.presented_width as usize
             } else {
-                padded = picture.pixels.clone();
-                padded.resize(visible, 0);
-                &padded
+                picture.width
             };
-            frame.present_rgb565(
-                pixels,
-                picture.width as u32,
-                self.presented_height,
-                picture.width,
-            )?;
+            let pixels = presentation(picture, width, self.presented_height);
+            frame.present_rgb565(&pixels, width as u32, self.presented_height, width)?;
         }
         self.write_audio(frame)?;
         Ok(Step::Continue)
@@ -286,4 +277,26 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         }
         frame.write_audio(&samples)
     }
+}
+
+/// Fit a rejected mode to the last accepted raster without changing PPU state.
+/// Keep main-screen dots when narrowing pseudo-hires; repeat low-res dots when
+/// widening. Height changes crop or blank only the bottom of the picture.
+fn presentation(picture: &ppu::Picture, width: usize, height: u32) -> Cow<'_, [u16]> {
+    let visible = width * height as usize;
+    if width == picture.width && height <= picture.height {
+        return (&picture.pixels[..visible]).into();
+    }
+    let mut pixels = Vec::with_capacity(visible);
+    // The PPU emits only 256 or 512 dots per row.
+    let source = &picture.pixels[..picture.width * picture.height.min(height) as usize];
+    if width < picture.width {
+        pixels.extend(source.iter().skip(1).step_by(2));
+    } else if width > picture.width {
+        pixels.extend(source.iter().flat_map(|&dot| [dot, dot]));
+    } else {
+        pixels.extend_from_slice(source);
+    }
+    pixels.resize(visible, 0);
+    pixels.into()
 }
