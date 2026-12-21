@@ -927,6 +927,30 @@ fn timer_polling_matches_single_cycles_at_every_deadline() {
 }
 
 #[test]
+fn long_timer_poll_suspends_after_address_fetch_before_reading_new_output() {
+    let (mut cpu, mut bus) = fixture(0xec, 0xfd); // MOV Y,!$00fd
+    bus.ram[0x203..0x205].copy_from_slice(&[0xf0, 0xfb]); // BEQ -5
+    bus.write(0xfa, 4);
+    bus.write(0xf1, 1);
+
+    // The fixture starts at cycle 13. Timer 0 first matches at cycle 512,
+    // after 62 eight-cycle laps and the next MOV's three fetches. This is
+    // beyond one u8-sized batch, and the timer read is still pending.
+    cpu.run(62 * 8 + 3, &mut bus);
+    assert_eq!(
+        (bus.now, cpu.pc, cpu.step, cpu.y, cpu.psw),
+        (512, 0x203, 1, 0, Z)
+    );
+    assert_eq!(bus.timers[0].stage3, 1);
+
+    cpu.run(1, &mut bus);
+    assert_eq!((bus.now, cpu.step, cpu.y, cpu.psw), (513, 0, 1, 0));
+    assert_eq!(bus.timers[0].stage3, 0);
+    cpu.run(2, &mut bus);
+    assert_eq!((bus.now, cpu.pc, cpu.clock), (515, 0x205, 0));
+}
+
+#[test]
 fn relocated_direct_page_reads_ram_instead_of_a_timer() {
     let (mut cpu, mut bus) = fixture(0xe4, 0xfe);
     bus.ram[0x202..0x204].copy_from_slice(&[0xf0, 0xfc]);

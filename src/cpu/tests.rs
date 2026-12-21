@@ -1217,6 +1217,35 @@ fn port_polls_match_single_steps_when_the_boot_rom_replies() {
 }
 
 #[test]
+fn port_polls_compare_the_selected_register_at_its_own_width() {
+    // Against zero, A is negative only when wide, Y only when narrow.
+    // Three taken iterations: five ROM bytes and one internal cycle per
+    // iteration, plus one or two port reads (52 or 58 clocks in total).
+    for (opcode, width, clocks, negative) in [
+        (0xcd, MEMORY, 156, 0),
+        (0xcd, INDEX, 174, NEGATIVE),
+        (0xec, MEMORY, 174, 0),
+        (0xec, INDEX, 156, 0),
+        (0xcc, MEMORY, 174, 0),
+        (0xcc, INDEX, 156, NEGATIVE),
+    ] {
+        let (mut cpu, mut sys) = wait_machine(0x8000, &[opcode, 0x40, 0x21, 0xd0, 0xfb]);
+        cpu.e = false;
+        cpu.p = IRQ_DISABLE | width;
+        cpu.a = 0x8002;
+        cpu.x = 1;
+        cpu.y = 0x80;
+        let start = sys.clock.absolute;
+        cpu.run(&mut sys, clocks);
+        assert_eq!(
+            (cpu.pc, cpu.p, sys.clock.absolute - start),
+            (0x8000, IRQ_DISABLE | width | CARRY | negative, clocks),
+            "opcode={opcode:02x} width={width:02x}"
+        );
+    }
+}
+
+#[test]
 fn index_add_matches_single_steps_for_both_widths_and_orders() {
     for flags in [0, INDEX, MEMORY, MEMORY | INDEX, DECIMAL, MEMORY | DECIMAL] {
         for (from, to) in [(0x8a, 0xaa), (0x98, 0xa8)] {

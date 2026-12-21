@@ -22,8 +22,8 @@ export and runs the original counter cartridge alongside the native session.
 It compares AV, both pads via WRAM, VRAM, v2 state bytes and battery data
 across restore, reset and a fresh load. The C ABI tests separately check
 rejected geometry. Library tests also check the pre-migration running v2
-snapshot digest and compare generated SPC700 handlers to the step interpreter
-across deterministic timer, port and DSP deadlines.
+snapshot digest and compare the same generated SPC700 handlers under
+single-cycle and batched schedules across timer, port and DSP deadlines.
 
 - `mise run coverage` requires at least 90% total native line coverage from
   library and integration tests with default features. CI installs `cargo-llvm-cov` 0.9.1 and

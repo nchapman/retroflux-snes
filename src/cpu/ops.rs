@@ -270,28 +270,28 @@ fn bit(cpu: &mut Cpu, value: u16) {
     cpu.p = (cpu.p & !NEGATIVE) | if negative { NEGATIVE } else { 0 };
 }
 
-fn compare(cpu: &mut Cpu, register: u16, value: u16, wide: bool) {
-    if wide {
-        let (diff, borrow) = register.overflowing_sub(value);
-        cpu.set_carry(!borrow);
-        cpu.set_zn16(diff);
-    } else {
+pub(super) fn compare(cpu: &mut Cpu, register: u16, value: u16, narrow: bool) {
+    if narrow {
         let (diff, borrow) = (register as u8).overflowing_sub(value as u8);
         cpu.set_carry(!borrow);
         cpu.set_zn8(diff);
+    } else {
+        let (diff, borrow) = register.overflowing_sub(value);
+        cpu.set_carry(!borrow);
+        cpu.set_zn16(diff);
     }
 }
 
 pub(super) fn cmp_a(cpu: &mut Cpu, value: u16) {
-    compare(cpu, cpu.a, value, !cpu.m());
+    compare(cpu, cpu.a, value, cpu.m());
 }
 
 pub(super) fn cmp_x(cpu: &mut Cpu, value: u16) {
-    compare(cpu, cpu.x, value, !cpu.ix());
+    compare(cpu, cpu.x, value, cpu.ix());
 }
 
 pub(super) fn cmp_y(cpu: &mut Cpu, value: u16) {
-    compare(cpu, cpu.y, value, !cpu.ix());
+    compare(cpu, cpu.y, value, cpu.ix());
 }
 
 pub(super) fn adc(cpu: &mut Cpu, value: u16) {

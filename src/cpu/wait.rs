@@ -272,11 +272,7 @@ impl Cpu {
         } else {
             (value >> 8) as u8
         };
-        match opcode {
-            0xec => ops::cmp_x(self, value),
-            0xcc => ops::cmp_y(self, value),
-            _ => ops::cmp_a(self, value),
-        }
+        ops::compare(self, register, value, narrow);
         if value == expected {
             // Fallthrough leaves the fetch base at the displacement.
             self.pc += 5;

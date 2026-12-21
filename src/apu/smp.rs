@@ -1,11 +1,10 @@
 //! SPC700 processor: registers, timers and a micro-programmed instruction set.
 //!
-//! Every instruction is a table of steps, each step a list of micro-ops.
-//! Each bus access takes one cycle; the processor may only be
-//! descheduled between steps. The step layout follows the reference (which
-//! bundles the opcode fetch with a varying number of operand accesses), so the
-//! processor runs ahead of its deadline by exactly as many cycles as the
-//! reference does.
+//! The checked decoder builds a table of handlers at compile time. `program!`
+//! expands each instruction into steps of constant micro-ops. Each bus access
+//! costs one cycle, but only a step boundary can suspend execution. The first
+//! step includes the opcode fetch, so its grouping determines how far the
+//! processor can run past a deadline before the host can access a port.
 
 use retroflux_cpu::{Sum, Word};
 
