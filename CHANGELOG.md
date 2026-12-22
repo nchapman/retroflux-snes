@@ -1,5 +1,10 @@
 # Retroflux SNES changelog
 
+## 0.2.1 — 2026-12-22
+
+- Add a Linux ARM 32-bit (ARMv7 hard-float) libretro build for devices
+  such as the Miyoo Mini. Emulator code and SDK pin are unchanged.
+
 ## 0.2.0 — 2026-12-21
 
 - Preserve the accepted raster if a host rejects a width change and retry
