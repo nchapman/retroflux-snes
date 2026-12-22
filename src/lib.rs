@@ -28,7 +28,7 @@ mod util;
 use cpu::Cpu;
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    Region, Step, StereoSample,
+    Region, Step,
 };
 use std::borrow::Cow;
 use system::System;
@@ -274,12 +274,8 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
 impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
     /// Hand this frame's DSP output to the frontend.
     fn write_audio(&mut self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
-        let interleaved = self.system.audio_samples();
-        let mut samples = Vec::with_capacity(interleaved.len() / 2);
-        for &[left, right] in interleaved.as_chunks::<2>().0 {
-            samples.push(StereoSample { left, right });
-        }
-        frame.write_audio(&samples)
+        self.system
+            .drain_audio(|pairs| frame.write_audio_pairs(pairs))
     }
 }
 

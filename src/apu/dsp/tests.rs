@@ -32,6 +32,28 @@ fn active_dsp() -> (Dsp, Box<[u8; 0x10000]>) {
 }
 
 #[test]
+fn full_batches_keep_oldest_pairs_and_drain_even_on_error() {
+    let mut dsp = Dsp::new();
+    dsp.regs[R_FLG] = 0;
+    dsp.regs[R_MVOLL + 0x10] = 0x80; // invert right channel
+    for _ in 0..2 {
+        for i in 1..=2049 {
+            dsp.t_main_out = [i, i];
+            dsp.echo_27();
+        }
+        let result = dsp.drain_samples(|pairs| {
+            assert_eq!(pairs.len(), 2048);
+            for (i, &pair) in (1..).zip(pairs) {
+                assert_eq!(pair, [i, -i]);
+            }
+            Err::<(), _>("short write")
+        });
+        assert_eq!(result, Err("short write"));
+        dsp.drain_samples(|pairs| assert!(pairs.is_empty()));
+    }
+}
+
+#[test]
 fn active_pipeline_round_trips_at_every_phase_and_rejects_bad_indices() {
     use crate::state::Field;
     use retroflux_state::{Reader, Writer};
@@ -40,7 +62,7 @@ fn active_pipeline_round_trips_at_every_phase_and_rejects_bad_indices() {
     dsp.run(32 * 80, &mut ram);
     let mut bytes = vec![0; Dsp::SIZE];
     for phase in 0..32 {
-        dsp.take_samples(); // the host already received the preceding batch
+        dsp.drain_samples(|_| ()); // the host already received the preceding batch
         assert_eq!(dsp.phase, phase);
         dsp.save(&mut Writer::new(&mut bytes)).unwrap();
         let mut restored = Dsp::new();
@@ -80,7 +102,7 @@ fn grouped_clocks_match_single_steps_at_every_sync_phase() {
             stepped.write(R_KOFF as u8, phase);
         }
     }
-    assert!(grouped.out.iter().any(|&s| s != 0));
+    assert!(grouped.out.iter().any(|&pair| pair != [0, 0]));
     assert!(ram[0xf000..].iter().any(|&s| s != 0));
 }
 

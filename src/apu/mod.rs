@@ -135,12 +135,6 @@ impl Apu {
     pub(crate) fn set_reference_time(&mut self, cycles: i32) {
         self.reference_time = cycles;
     }
-
-    /// Stereo samples produced since the last call (interleaved, left
-    /// first), then start a fresh buffer.
-    pub(crate) fn take_samples(&mut self) -> Vec<i16> {
-        self.bus.dsp.take_samples()
-    }
 }
 
 impl crate::system::System {
@@ -164,7 +158,7 @@ impl crate::system::System {
     }
 
     /// Stereo samples produced by the DSP since the last call.
-    pub(crate) fn audio_samples(&mut self) -> Vec<i16> {
-        self.apu.take_samples()
+    pub(crate) fn drain_audio<T>(&mut self, write: impl FnOnce(&[[i16; 2]]) -> T) -> T {
+        self.apu.bus.dsp.drain_samples(write)
     }
 }

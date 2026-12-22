@@ -895,7 +895,8 @@ fn mixed_mmio_deadlines_match_single_cycles() {
         bus.save(&mut Writer::new(&mut left)).unwrap();
         other.save(&mut Writer::new(&mut right)).unwrap();
         assert!(left == right, "bus state at slice {slice}");
-        assert_eq!(bus.dsp.take_samples(), other.dsp.take_samples());
+        bus.dsp
+            .drain_samples(|left| other.dsp.drain_samples(|right| assert_eq!(left, right)));
     }
     assert!(bus.trace.unwrap().events.len() > 100);
 }
