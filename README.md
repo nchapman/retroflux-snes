@@ -1,6 +1,6 @@
 # Retroflux SNES
 
-[Source v0.2.0](https://github.com/nchapman/retroflux-snes/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Download v0.2.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.0) · [Core installation](RELEASE.md)
 
 One Rust SNES machine drives the native
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/CORE_SDK.md)
