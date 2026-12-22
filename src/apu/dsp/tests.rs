@@ -107,6 +107,29 @@ fn grouped_clocks_match_single_steps_at_every_sync_phase() {
 }
 
 #[test]
+fn brr_saturates_before_doubling_and_wrapping_to_signed_pcm() {
+    let ram = [0; 0x10000];
+    for (previous, first_byte, expected) in [(30000, 0x70, -2), (-30000, 0x80, 0)] {
+        let mut dsp = Dsp::new();
+        dsp.t_brr_header = 0xc8; // Shift 12, filter 2 pushes the first sample past the limit.
+        dsp.t_brr_byte = first_byte;
+        dsp.voices[0].buf[BRR_BUF_SIZE - 1] = previous;
+        dsp.decode_brr(0, &ram);
+        assert_eq!(dsp.voices[0].buf[0], expected);
+    }
+}
+
+#[test]
+fn echo_wraps_feedback_before_summing_then_saturates_and_clears_the_low_bit() {
+    let mut dsp = Dsp::new();
+    dsp.regs[R_EFB] = 0x80; // Negating -32768 wraps back to -32768.
+    dsp.t_echo_in = [-32768, -2];
+    dsp.t_echo_out = [-1, 32767];
+    dsp.echo_26();
+    assert_eq!(dsp.t_echo_out, [-32768, 32766]);
+}
+
+#[test]
 fn brr_filters_preserve_history_across_ring_and_ram_wrap() {
     let mut dsp = Dsp::new();
     let mut ram = [0; 0x10000];

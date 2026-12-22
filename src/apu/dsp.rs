@@ -209,9 +209,9 @@ impl Voice {
     }
 }
 
-/// Clamp to a signed 16-bit value.
+/// Keep the clipped sample wide for subsequent arithmetic such as BRR doubling.
 fn clamp16(value: i32) -> i32 {
-    value.clamp(-32768, 32767)
+    i32::from(retroflux_dsp::floor_pcm::<0>(value))
 }
 
 /// The sound DSP.
