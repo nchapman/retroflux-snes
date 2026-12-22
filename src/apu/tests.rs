@@ -321,13 +321,17 @@ fn soft_reset_keeps_the_spc_cycle_already_run_ahead_of_the_deadline() {
     apu.reset();
     apu.bus.ipl_enable = false;
     apu.end_scanline(566);
-    assert!(apu.take_samples().is_empty());
+    apu.bus.dsp.drain_samples(|pairs| assert!(pairs.is_empty()));
     apu.end_scanline(587);
-    assert_eq!(apu.take_samples(), [0, 0]);
+    apu.bus
+        .dsp
+        .drain_samples(|pairs| assert_eq!(pairs, [[0, 0]]));
     apu.power();
     apu.bus.ipl_enable = false;
     apu.end_scanline(566);
-    assert_eq!(apu.take_samples(), [0, 0]);
+    apu.bus
+        .dsp
+        .drain_samples(|pairs| assert_eq!(pairs, [[0, 0]]));
 }
 
 #[test]

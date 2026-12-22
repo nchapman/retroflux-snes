@@ -20,7 +20,7 @@ fn capture(core: &Core) -> Vec<u8> {
 fn checksum_is_not_a_substitute_for_decoding_and_validation() {
     let mut live = machine();
     live.system.run_frame(&mut live.cpu);
-    live.system.audio_samples();
+    live.system.drain_audio(|_| ());
     live.system.wram[0] = 0x42;
     live.system.ppu.vram[0] = 0x81;
     let before = capture(&live);
@@ -97,7 +97,7 @@ fn fixed_width_writes_and_v2_layout() {
 fn running_v2_state_matches_original_wire_image() {
     let mut live = machine();
     live.system.run_frame(&mut live.cpu);
-    live.system.audio_samples();
+    live.system.drain_audio(|_| ());
     assert_eq!(
         blake3::hash(&capture(&live)).to_hex().as_str(),
         "3b5b9d59d60dff3c59a8516527c4d3ff8ad982b6286538b99168dcba200f8597"

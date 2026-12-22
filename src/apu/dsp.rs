@@ -6,6 +6,8 @@
 //! 16-bit truncation points, the KON delay) is reproduced exactly so that
 //! the output matches the reference bit for bit.
 
+use retroflux_dsp::StereoQueue;
+
 #[cfg(test)]
 mod tests;
 
@@ -207,9 +209,9 @@ impl Voice {
     }
 }
 
-/// Clamp to a signed 16-bit value.
+/// Keep the clipped sample wide for subsequent arithmetic such as BRR doubling.
 fn clamp16(value: i32) -> i32 {
-    value.clamp(-32768, 32767)
+    i32::from(retroflux_dsp::floor_pcm::<0>(value))
 }
 
 /// The sound DSP.
@@ -256,7 +258,7 @@ pub(crate) struct Dsp {
     t_echo_out: [i32; 2],
     t_echo_in: [i32; 2],
     /// Stereo output waiting to be handed to the frontend.
-    out: Vec<i16>,
+    out: StereoQueue<OUTPUT_FRAMES>,
 }
 
 crate::state::tags!(EnvMode { Release = 0, Attack = 1, Decay = 2, Sustain = 3 });
@@ -373,7 +375,7 @@ impl Dsp {
             t_main_out: [0; 2],
             t_echo_out: [0; 2],
             t_echo_in: [0; 2],
-            out: Vec::new(),
+            out: StereoQueue::default(),
         };
         dsp.power();
         dsp
@@ -437,17 +439,15 @@ impl Dsp {
         }
     }
 
-    /// Current register value (tests and traces).
-    /// Stereo samples produced since the last drain (traces).
+    /// Keep the trace count in individual interleaved samples.
     #[cfg(feature = "trace")]
     pub(crate) fn sample_count(&self) -> usize {
-        self.out.len()
+        self.out.len() * 2
     }
 
-    /// Stereo samples produced since the last drain, interleaved left/right.
-    /// Hand the samples out and start a fresh buffer.
-    pub(crate) fn take_samples(&mut self) -> Vec<i16> {
-        std::mem::take(&mut self.out)
+    /// Submit one batch, even when empty. A rejected batch is not retried.
+    pub(super) fn drain_samples<T>(&mut self, write: impl FnOnce(&[[i16; 2]]) -> T) -> T {
+        self.out.drain_batch(write)
     }
 
     /// Advance `clocks` clocks, reading and writing the shared RAM.
@@ -1166,10 +1166,7 @@ impl Dsp {
         } else {
             (left, right)
         };
-        if self.out.len() < OUTPUT_FRAMES * 2 {
-            self.out.push(left as i16);
-            self.out.push(right as i16);
-        }
+        self.out.try_push([left as i16, right as i16]);
     }
 
     fn echo_write(&mut self, ch: usize, ram: &mut [u8; 0x10000]) {
