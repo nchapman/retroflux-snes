@@ -57,6 +57,13 @@ a game title is not a mapper and an unsupported chip is not plain LoROM.
   content before mutating the machine. Compare resumed output, not opaque
   Snes9x snapshot bytes.
 
+## Sound processor startup
+
+The [SPC700 boot service](src/apu/boot.rs) handles uploads without bundled
+firmware. While enabled, the reset vector points to `$FFC0`; execution there
+restarts the service. Other entry points and data reads see RAM, not a firmware
+overlay. Old v1 snapshots cannot safely resume boot execution and are rejected.
+
 ## Snapshot boundary
 
 [Version 2](src/state/mod.rs) is a fixed-width little-endian record using

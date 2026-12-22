@@ -1,6 +1,8 @@
 # Checking retroflux-snes
 
-The SDK boundary and machine owner are in `src/lib.rs`. Start with
+The SDK boundary and machine owner are in `src/lib.rs`. The machine uses
+checked CPU decoders, timed DMA/HDMA, PPU rendering and SPC700/DSP audio.
+See the [implementation plan](../PLAN.md) for device boundaries. Start with
 `src/bus.rs`, `src/clock.rs` and `src/system/events.rs` for CPU/device
 ordering. Cartridge mapping belongs in `src/cart.rs`; machine restore belongs
 in `src/state/`, not the host's battery buffer. The export adapts geometry,
@@ -25,8 +27,8 @@ check that soft reset preserves the host save and its address. They also
 submit a corrupt, full-size snapshot to `retro_unserialize`, then compare
 state bytes, battery data and the next step against a live native session.
 
-The Retroflux contributors’ [bridge at 5f0edbb](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L247-L293)
-compares [nominal modes](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
+The Retroflux contributors’ [bridge at b6e28c7](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L253-L304)
+compares [nominal modes](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
 With a fixed 256-dot base and 512-dot maximum, width-only changes are local:
 a frontend declining `SET_GEOMETRY` rejects a height change, not hires.
 [Headless tests](../tests/headless.rs) therefore exercise `ExportCore` with a
