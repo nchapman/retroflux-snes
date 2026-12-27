@@ -245,6 +245,8 @@ impl System {
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
+        } else if !self.cart.has_full_rom_banks() {
+            return Target::Open;
         }
         Target::Rom(self.cart.rom_index(address))
     }
