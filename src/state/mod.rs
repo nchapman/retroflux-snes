@@ -1,5 +1,5 @@
 //! SNES snapshot v2: magic, little-endian version, exact image digest,
-//! live input option, CPU, system, optional volatile SRAM and BLAKE3 digest.
+//! live input option, CPU, system, volatile board data and BLAKE3 digest.
 //! Only complete host-step boundaries are observable. Host battery storage,
 //! presentation geometry, ROM bytes and already delivered AV are not state.
 
@@ -19,11 +19,11 @@ const HEADER: usize = MAGIC.len() + 2 + DIGEST + 1;
 const FIXED: usize = HEADER + Cpu::SIZE + System::SIZE + DIGEST;
 // Header parsing caps SRAM at 2^9 KiB. No length in the snapshot controls
 // the layout; the loaded cartridge alone determines the variable suffix.
-const _: () = assert!(FIXED + (512 << 10) <= 64 << 20);
+const _: () = assert!(FIXED + (512 << 10) + 8192 <= 64 << 20);
 
 impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
     pub(crate) fn snapshot_size(&self) -> usize {
-        FIXED + self.system.cart.volatile_bytes()
+        FIXED + self.system.cart.volatile_bytes() + self.system.cart.device.state_size()
     }
 
     pub(crate) fn save_snapshot(&self, bytes: &mut [u8]) -> Result<()> {
@@ -38,6 +38,7 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         self.system.save(&mut out)?;
         let cart = &self.system.cart;
         out.bytes(&cart.sram()[..cart.volatile_bytes()])?;
+        cart.device.save(&mut out)?;
         out.finish()?;
         checksum.copy_from_slice(blake3::hash(payload).as_bytes());
         Ok(())
@@ -74,6 +75,7 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         system.load(&mut input)?;
         let len = cart.volatile_bytes();
         system.cart.sram_mut()[..len].copy_from_slice(input.bytes(len)?);
+        system.cart.device.load(&mut input)?;
         input.finish()?;
         require(!cpu.e || cpu.m() && cpu.ix(), HEADER, "invalid CPU status")?;
         system.validate_snapshot(cpu.pb)?;
@@ -82,7 +84,7 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         // Keep the current battery mirror, too. The very next frame imports
         // the authoritative SDK bytes before the first CPU bus transaction.
         if cart.battery_bytes() != 0 {
-            std::mem::swap(&mut system.cart, &mut self.system.cart);
+            system.cart.sram_mut().copy_from_slice(cart.sram());
         }
         self.cpu = cpu;
         self.system = system;

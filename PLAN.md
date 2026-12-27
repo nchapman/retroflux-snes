@@ -17,9 +17,21 @@ Use hardware documentation and original tiny programs for implementation.
 
 Set `snes9x_overscan=auto` so geometry changes remain observable. Keep the
 remaining effective options pinned in the lock. Don't force 60 Hz, a fixed
-pixel width or an audio batch size. Defer PAL, enhancement chips, MSU-1,
+pixel width or an audio batch size. Defer PAL, further enhancement chips, MSU-1,
 multitaps and special controllers. Identify unsupported boards explicitly;
 a game title is not a mapper and an unsupported chip is not plain LoROM.
+
+### Cartridge observations outside acceptance
+
+The experimental cartridge devices use the same Snes9x pin and noncommercial
+[license and contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L47-L102)
+as above. Consulted `memmap.cpp` for board identification and windows,
+`dsp.c` for command framing and numerical behavior, `obc1.c` for object
+selection and packed attributes, and `srtc.c`, `cpuexec.cpp` and the libretro
+adapter for the serial clock and persistence contract. Original cartridge
+probes exercise ports, arithmetic, reset and snapshot continuation. No
+reference code, data tables or chip firmware ship here. See the
+[known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).
 
 ## Machine boundaries
 
@@ -73,8 +85,8 @@ resume boot execution and are rejected.
 `retroflux-state` cursors. It binds the input image by BLAKE3 before header
 stripping or padding, checks the live direction option, and ends with a BLAKE3
 checksum for corruption detection, not authentication. The loaded board alone
-determines the volatile SRAM suffix. Neither ROM nor the SDK's persistent save
-region is a snapshot field. Decode and validate a separate candidate, rebuild
+determines the volatile SRAM and cartridge-device suffix. ROM, persistent
+SRAM and the SDK RTC region are not snapshot fields. Decode and validate a separate candidate, rebuild
 derived render tables, then install the CPU and system together.
 
 The host can capture at power-on, after reset or between completed steps, not

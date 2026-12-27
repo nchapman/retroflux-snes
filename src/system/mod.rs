@@ -55,6 +55,8 @@ pub(crate) enum Target {
     Ppu(u16),
     /// CPU register (`$4000-$5FFF`).
     Io(u16),
+    /// Byte-wide cartridge device.
+    Device(u16),
     /// Nothing drives the bus.
     Open,
 }
@@ -226,6 +228,9 @@ impl System {
     pub(crate) fn target(&self, address: u32) -> Target {
         let bank = (address >> 16) as u8;
         let offset = (address & 0xffff) as u16;
+        if self.cart.device.mapped(bank, offset) {
+            return Target::Device(offset);
+        }
         if bank & 0x40 == 0 {
             match offset {
                 0x0000..=0x1fff => return Target::Wram(usize::from(offset)),
@@ -271,6 +276,7 @@ impl System {
                 crate::trace::register(self.clock.absolute, address, value, false);
                 value
             }
+            Target::Device(offset) => self.cart.device.read(offset),
             Target::Open => self.open_bus,
         }
     }
@@ -297,7 +303,17 @@ impl System {
                 crate::trace::register(self.clock.absolute, address, value, true);
                 self.poke_io(value, reg);
             }
+            Target::Device(offset) => self.write_device(offset, value),
             Target::Open => {}
+        }
+    }
+
+    fn write_device(&mut self, offset: u16, value: u8) {
+        self.cart.device.write(offset, value);
+        // End this step at the instruction boundary on an unsupported
+        // diagnostic. Never let the CPU consume invented ROM bytes.
+        if self.cart.device.needs_data_rom() {
+            self.clock.frame_end = true;
         }
     }
 
@@ -507,7 +523,7 @@ impl System {
                 let high = self.read_bus::<DATA>(next);
                 u16::from(low) | u16::from(high) << 8
             }
-            Target::Ppu(_) | Target::Io(_) => {
+            Target::Ppu(_) | Target::Io(_) | Target::Device(_) => {
                 let low = self.read_bus::<DATA>(address);
                 let high = self.read_register_next::<DATA>(next);
                 u16::from(low) | u16::from(high) << 8
@@ -525,6 +541,7 @@ impl System {
     fn read_register_next<const DATA: bool>(&mut self, next: u32) -> u8 {
         let value = match self.target(next) {
             Target::Ppu(_) => self.peek_ppu(next as u16),
+            Target::Device(offset) => self.cart.device.read(offset),
             _ => self.peek_io(next as u16),
         };
         #[cfg(feature = "registers")]
@@ -597,7 +614,7 @@ impl System {
                     self.poke_ppu(high, next as u16);
                 }
             }
-            Target::Ppu(_) | Target::Io(_) => {
+            Target::Ppu(_) | Target::Io(_) | Target::Device(_) => {
                 let (first, second) = if high_first {
                     (next, address)
                 } else {
@@ -622,6 +639,7 @@ impl System {
         crate::trace::register(self.clock.absolute, address, value, true);
         match self.target(address) {
             Target::Ppu(reg) => self.poke_ppu(value, reg),
+            Target::Device(offset) => self.write_device(offset, value),
             _ => self.poke_io(value, address as u16),
         }
         self.charge(address, 1);
@@ -639,6 +657,11 @@ impl System {
         }
         if self.dma_active() && reg > 0x21ff {
             reg = 0x2100 | reg & 0xff;
+        }
+        if reg == 0x2800
+            && let Some(clock) = self.cart.device.clock_mut()
+        {
+            return clock.read();
         }
         // $2181-$2183 are write-only and return CPU open bus, even for DMA.
         if (0x2100..=0x2180).contains(&reg) {
@@ -690,6 +713,12 @@ impl System {
             if reg > 0x21ff {
                 reg = 0x2100 | reg & 0xff;
             }
+        }
+        if reg == 0x2801
+            && let Some(clock) = self.cart.device.clock_mut()
+        {
+            clock.write(value);
+            return;
         }
         if reg <= 0x2183 {
             match reg {

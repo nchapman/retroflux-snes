@@ -125,3 +125,124 @@ fn scheduler_tags_and_dsp_fields_keep_their_wire_widths() {
     assert_eq!(&bytes[Clock::SIZE..], &[255, 254, 255, 0x34, 0x12]);
     assert!(256usize.save(&mut Writer::new(&mut [0])).is_err());
 }
+
+fn enhanced(mode: u8, chip: u8) -> Core {
+    let mut rom = vec![0; 0x8000];
+    rom[..2].copy_from_slice(&[0x80, 0xfe]);
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[mode, chip, 5, 3]);
+    rom[0x7ffd] = 0x80;
+    Core::load(Content::Bytes(&rom)).unwrap()
+}
+
+#[test]
+fn dsp2_resumes_both_halves_of_a_transfer_without_rewinding_saves() {
+    let mut core = enhanced(0x20, 5);
+    let sys = &mut core.system;
+    assert_eq!(sys.cart.battery_bytes(), 8192);
+    assert_eq!(sys.peek(0x206000), 0xff);
+    sys.poke(9, 0x206000);
+    sys.write_word(0x1234, 0xbfbffe, bus::Wrap::Bank);
+    let pending = capture(&core);
+    core.reset();
+    core.system.poke(42, 0x700000);
+    core.unserialize(&pending).unwrap();
+    assert_eq!(core.system.peek(0x700000), 42);
+    core.system.write_word(0x100, 0xa06000, bus::Wrap::Bank);
+    assert_eq!(core.system.peek(0x208000), 0);
+    let reading = capture(&core);
+    core.reset();
+    assert_eq!(core.system.peek(0x206000), 0xff);
+    core.unserialize(&reading).unwrap();
+    assert_eq!(core.system.read_word(0x3f6ffe, bus::Wrap::Bank), 0x1234);
+    assert_eq!(core.system.peek(0x208000), 0);
+    assert_eq!(core.system.peek(0x208000), 0xff);
+    assert_eq!(core.system.peek(0x1f8000), 0x80);
+    assert_eq!(core.system.peek(0x20c000), 0);
+}
+
+#[test]
+fn obc1_keeps_object_pages_and_packed_attributes_separate_from_saves() {
+    let mut core = enhanced(0x30, 0x25);
+    let sys = &mut core.system;
+    assert_eq!(sys.cart.battery_bytes(), 8192);
+    sys.poke(0, 0x807ff5);
+    sys.poke(0x85, 0x3f7ff6);
+    sys.write_word(0x1020, 0xbf7ff0, bus::Wrap::Bank);
+    sys.poke(0, 0x007ff4);
+    assert_eq!(sys.peek(0x007c14), 0x20);
+    assert_eq!(sys.peek(0x007c15), 0x10);
+    assert_eq!(sys.peek(0x007e01), 0xf3);
+    let state = capture(&core);
+    core.system.poke(1, 0x007ff5);
+    assert_eq!(core.system.peek(0x007ff0), 0xff);
+    core.reset();
+    assert_eq!(core.system.peek(0x007c14), 0xff);
+    core.system.poke(0x66, 0x701c14);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.peek(0x701c14), 0x66);
+    assert_eq!(core.system.peek(0x007ff4), 0xf3);
+    assert_eq!(core.system.read_word(0x007ff0, bus::Wrap::Bank), 0x1020);
+}
+
+#[test]
+fn dsp1_mirrors_status_and_preserves_fractional_multiply_mid_packet() {
+    let mut core = enhanced(0x20, 3);
+    let sys = &mut core.system;
+    assert_eq!(sys.cart.battery_bytes(), 0);
+    assert_eq!(sys.peek(0x208000), 0x80);
+    sys.poke(0, 0x208000);
+    sys.write_word(0x4000, 0xbfa000, bus::Wrap::Bank);
+    let state = capture(&core);
+    core.reset();
+    core.unserialize(&state).unwrap();
+    core.system.write_word(0xc000, 0xa08000, bus::Wrap::Bank);
+    assert_eq!(core.system.peek(0x20c000), 0x80);
+    assert_eq!(core.system.read_word(0x3f8000, bus::Wrap::Bank), 0xe000);
+    assert_eq!(core.system.peek(0x208000), 0x80);
+}
+
+#[test]
+fn srtc_preserves_host_calendar_but_restores_the_serial_cursor() {
+    let mut rom = vec![0; 0x50_0000];
+    rom[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
+    rom[0x40_fffd] = 0x80;
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(core.rtc_bytes(), 20);
+    assert_eq!(core.save_ram_bytes(), 8192);
+    let write = |core: &mut Core, second| {
+        for digit in [0xe, 0, second, 5, 9, 5, 3, 2, 8, 2, 2, 0, 0, 10, 0xd] {
+            core.system.poke(digit, 0xbf2801);
+        }
+    };
+    write(&mut core, 9);
+    assert_eq!(core.system.peek(0x002800), 15);
+    let state = capture(&core);
+    write(&mut core, 3);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.peek(0x802800), 3);
+    core.reset();
+    assert_eq!(core.system.peek(0x802800), 15);
+    assert_eq!(core.system.peek(0x802800), 3);
+    for _ in 0..11 {
+        core.system.peek(0x802800);
+    }
+    assert_eq!(core.system.peek(0x802800), 1); // Monday, Feb 28 2000
+    assert_eq!(core.system.peek(0x802800), 15);
+}
+
+#[test]
+fn rejected_stream_positions_leave_the_live_transfer_untouched() {
+    // Offset of the remaining-input counter in each device suffix.
+    for (chip, offset) in [(3, 15), (5, 512)] {
+        let mut core = enhanced(0x20, chip);
+        core.system.poke(if chip == 3 { 0 } else { 9 }, 0x208000);
+        let before = capture(&core);
+        let mut bad = before.clone();
+        let (payload, digest) = bad.split_at_mut(before.len() - DIGEST);
+        let index = FIXED - DIGEST + core.system.cart.volatile_bytes() + offset;
+        payload[index] = 0xff;
+        digest.copy_from_slice(blake3::hash(payload).as_bytes());
+        assert!(core.unserialize(&bad).is_err());
+        assert!(capture(&core) == before);
+    }
+}

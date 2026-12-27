@@ -148,6 +148,9 @@ impl System {
     /// Frame boundary: flush pending lines, retire HDMA and raise the
     /// vertical blank NMI.
     fn end_frame(&mut self) {
+        if let Some(clock) = self.cart.device.clock_mut() {
+            clock.frame(self.ppu.pal);
+        }
         self.ppu.end_frame(self.screen_height());
         self.clock.frame_end = true;
         self.dma.hdma_channels = 0;

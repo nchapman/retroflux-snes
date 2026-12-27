@@ -192,6 +192,20 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         bytes.fill(system::SRAM_FILL);
     }
 
+    fn rtc_bytes(&self) -> usize {
+        self.system
+            .cart
+            .device
+            .clock()
+            .map_or(0, |clock| clock.storage.len())
+    }
+
+    fn init_rtc(&self, bytes: &mut [u8]) {
+        if let Some(clock) = self.system.cart.device.clock() {
+            bytes.copy_from_slice(&clock.storage);
+        }
+    }
+
     fn state_bytes(&self) -> usize {
         self.snapshot_size()
     }
@@ -216,6 +230,10 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        const DUMP_ERROR: &str = "DSP-1 diagnostic ROM dump requires unavailable chip data";
+        if self.system.cart.device.needs_data_rom() {
+            return Err(DUMP_ERROR.into());
+        }
         let mut buttons = [0u16; 2];
         for (port, word) in buttons.iter_mut().enumerate() {
             let pad = frame.joypad(port as u32);
@@ -235,9 +253,19 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         for (slot, cell) in self.system.cart.sram_mut().iter_mut().zip(battery) {
             *slot = cell.get();
         }
+        if let Some(clock) = self.system.cart.device.clock_mut() {
+            frame.copy_rtc_into(&mut clock.storage)?;
+        }
         self.system.run_frame(&mut self.cpu);
+        if let Some(clock) = self.system.cart.device.clock() {
+            frame.copy_rtc_from(&clock.storage)?;
+        }
         for (cell, &byte) in battery.iter().zip(self.system.cart.sram()) {
             cell.set(byte);
+        }
+
+        if self.system.cart.device.needs_data_rom() {
+            return Err(DUMP_ERROR.into());
         }
 
         // DMA can span several VBlanks before the CPU retires the instruction.

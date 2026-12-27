@@ -1,7 +1,13 @@
 //! Cartridge image: header validation, memory layout and battery RAM.
 //!
-//! The loader recognises plain LoROM and HiROM boards. Images that declare a
-//! coprocessor are rejected explicitly rather than silently mis-mapped.
+//! Unsupported coprocessors are rejected rather than silently mis-mapped.
+
+mod device;
+mod dsp1;
+mod dsp2;
+mod srtc;
+
+use device::Device;
 
 use std::fmt;
 use std::sync::Arc;
@@ -43,6 +49,7 @@ impl std::error::Error for CartError {}
 pub(crate) struct Cartridge {
     // Restore candidates share the immutable image, not the writable RAM.
     rom: Arc<[u8]>,
+    pub(crate) device: Device,
     pub(crate) image_hash: [u8; 32],
     layout: Layout,
     /// Mirrored ROM block base for each CPU bank.
@@ -89,7 +96,7 @@ impl Cartridge {
             let layout = detect_layout(rom);
             (layout, Header::parse(rom, layout))
         };
-        header.reject_boards()?;
+        let device = header.device(layout, rom.len())?;
         let size = (rom.len() + 0x1fff) & !0x1fff;
         let sram_len = if header.sram_size == 0 {
             0
@@ -104,6 +111,8 @@ impl Cartridge {
             && header.chip == 2
             && rom[0x7fda] == 0x33
             && rom[0x7fb2] == b'Z';
+        let battery = sram_len != 0
+            && (header.chip == 2 || (!matches!(device, Device::None) && header.chip & 15 == 5));
         let sram_full_half = header.rom_size <= 11 && header.sram_size <= 5;
         // The reference reads a fixed-size ROM buffer: bytes beyond the
         // file are zero up to the calculated size.
@@ -111,6 +120,7 @@ impl Cartridge {
         rom.resize(size, 0);
         Ok(Self {
             rom: rom.into(),
+            device,
             image_hash: *blake3::hash(image).as_bytes(),
             layout,
             slotted,
@@ -132,7 +142,7 @@ impl Cartridge {
                 };
                 base as u32
             }),
-            battery: header.chip == 0x02 && sram_len != 0,
+            battery,
             // Boards without RAM expose a single read-only placeholder byte.
             sram: vec![0; sram_len.max(1)],
             sram_mask: sram_len.saturating_sub(1),
@@ -451,6 +461,7 @@ fn checksum_score(bytes: &[u8]) -> i32 {
 struct Header {
     map_mode: u8,
     chip: u8,
+    maker: u8,
     rom_size: u8,
     sram_size: u8,
     pal: bool,
@@ -466,6 +477,7 @@ impl Header {
             return Self {
                 map_mode: 0,
                 chip: 0,
+                maker: 0,
                 rom_size: 0,
                 sram_size: 0,
                 pal: false,
@@ -478,17 +490,35 @@ impl Header {
         Self {
             map_mode,
             chip,
+            maker: h[0x1a],
             rom_size: h[0x17],
             sram_size: h[0x18].min(9),
             pal: (2..=12).contains(&region) || region == 18,
         }
     }
 
-    fn reject_boards(&self) -> Result<(), CartError> {
+    fn device(&self, layout: Layout, size: usize) -> Result<Device, CartError> {
         let id = (u16::from(self.chip) << 8) | u16::from(self.map_mode);
         let name = match id {
-            // Map mode and maker distinguish DSP variants, all unsupported.
+            0x0530 if self.maker == 0xb2 => "DSP-3",
+            0x0330 => "DSP-4",
+            0x0320 | 0x0530 if layout == Layout::LoRom => {
+                let mapping = if size > 0x10_0000 {
+                    dsp1::Mapping::Large
+                } else {
+                    dsp1::Mapping::Small
+                };
+                return Ok(Device::Dsp1(mapping, Box::default()));
+            }
+            0x0321 | 0x0331 | 0x0521 | 0x0531 if layout == Layout::HiRom => {
+                return Ok(Device::Dsp1(dsp1::Mapping::Hi, Box::default()));
+            }
+            0x0520 if layout == Layout::LoRom => return Ok(Device::Dsp2(dsp2::Dsp2::new())),
+            0x2530 if layout == Layout::LoRom => {
+                return Ok(Device::Obc1(crate::util::boxed_array(0xff)));
+            }
             0x0300..=0x03ff | 0x0500..=0x05ff => "DSP",
+            0x5535 if layout == Layout::HiRom => return Ok(Device::Clock(srtc::Clock::new())),
             0x5535 => "S-RTC",
             0xf53a | 0xf93a => "SPC7110",
             0x2530 => "OBC1",
@@ -500,7 +530,7 @@ impl Header {
             0xf320 => "C4",
             0xe320 | 0x3220 | 0x3020 | 0x2020 | 0x3530 => "DSP",
             0x2820 | 0x2a20 => "DSP",
-            _ => return Ok(()),
+            _ => return Ok(Device::None),
         };
         Err(CartError::UnsupportedBoard(name.to_string()))
     }
@@ -599,9 +629,9 @@ mod tests {
         assert_eq!(cart.rom_index(0x80_fffc), 0xfffc);
         assert_eq!(cart.rom_index(0xff_1234), 0x3f_1234);
         rom[0x40_ffd6] = 0x55;
-        assert!(
-            matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == "S-RTC")
-        );
+        let clock_cart = Cartridge::load(&rom).unwrap();
+        assert!(clock_cart.device.clock().is_some());
+        assert_eq!(clock_cart.rom_index(0x00_fffc), 0x40_fffc);
     }
 
     #[test]
@@ -632,23 +662,43 @@ mod tests {
     }
 
     #[test]
-    fn dsp_types_are_refused_for_slow_and_fast_lorom_and_hirom() {
-        for mode in [0x20, 0x21, 0x30, 0x31] {
-            let base = if mode & 1 == 0 { 0x7fc0 } else { 0xffc0 };
+    fn dsp1_windows_keep_status_separate_and_leave_other_banks_connected() {
+        use crate::system::System;
+        for (size, base, mode, data, status, rom_address) in [
+            (0x10_0000, 0x7fc0, 0x20, 0x208000, 0xbfc000, 0x408000),
+            (0x18_0000, 0x7fc0, 0x30, 0xe00000, 0x6f4000, 0x608000),
+            (0x10_0000, 0xffc0, 0x31, 0x806000, 0x1f7000, 0x008000),
+            (0x10_0000, 0xffc0, 0x21, 0x006000, 0x9f7000, 0x008000),
+        ] {
+            let mut rom = image(size);
+            rom[base + 0x15..base + 0x19].copy_from_slice(&[
+                mode,
+                if mode == 0x30 { 5 } else { 3 },
+                11,
+                3,
+            ]);
+            rom[base + 0x3d] = 0x80;
+            rom[base + 0x1e..base + 0x20].fill(0xff);
+            let mut sys = System::new(Cartridge::load(&rom).unwrap());
+            sys.poke(0x2f, data);
+            sys.poke(0, data);
+            sys.poke(0, data);
+            assert_eq!(sys.peek(status), 0x80);
+            assert_eq!(sys.peek(data), 0);
+            assert_eq!(sys.peek(data), 1);
+            assert_eq!(sys.peek(rom_address), 0);
+        }
+    }
+
+    #[test]
+    fn dsp3_and_dsp4_are_not_confused_with_dsp1() {
+        for (chip, maker, expected) in [(5, 0xb2, "DSP-3"), (3, 0, "DSP-4")] {
             let mut rom = image(0x2_0000);
-            let h = &mut rom[base..];
-            h[..21].fill(b' ');
-            h[0x15] = mode;
-            h[0x17] = 7;
-            h[0x1e..0x20].fill(0xff);
-            h[0x3d] = 0x80;
-            for chip in [0x03, 0x05] {
-                rom[base + 0x16] = chip;
-                assert!(
-                    matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == "DSP"),
-                    "mode {mode:#x}, type {chip:#x}"
-                );
-            }
+            rom[0x7fd5..0x7fdb].copy_from_slice(&[0x30, chip, 7, 0, 0, maker]);
+            rom[0x7ffd] = 0x80;
+            assert!(
+                matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == expected)
+            );
         }
     }
 

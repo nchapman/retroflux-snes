@@ -12,19 +12,20 @@ use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
 #[test]
 #[ignore = "requires cargo build --locked --workspace; run by mise run check"]
-fn counter_keeps_host_save_across_restore_reset_and_restart() -> Result<(), CoreError> {
+fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(), CoreError> {
     let dir = tempfile::tempdir()?;
     let rom = common::counter(true);
     let content = dir.path().join("counter.sfc");
-    std::fs::write(&content, &rom)?;
+
     let library = std::env::current_exe()?
         .parent()
         .unwrap()
         .parent()
         .unwrap()
         .join(format!("{DLL_PREFIX}retroflux_snes_libretro{DLL_SUFFIX}"));
-    let start = || -> Result<_, CoreError> {
-        let native = NativeSession::<Core>::load(Content::Bytes(&rom))?;
+    let start = |image: &[u8]| -> Result<_, CoreError> {
+        std::fs::write(&content, image)?;
+        let native = NativeSession::<Core>::load(Content::Bytes(image))?;
         let dirs = Directories {
             system: dir.path().join("system"),
             save: dir.path().join("save"),
@@ -37,7 +38,7 @@ fn counter_keeps_host_save_across_restore_reset_and_restart() -> Result<(), Core
             core.start(host, Some(&content), dirs)
         })?)
     };
-    let mut pair = start()?;
+    let mut pair = start(&rom)?;
     let mut save = vec![0xe9; 8192];
     pair.restore_battery(&save)?;
     for _ in 0..4 {
@@ -76,7 +77,7 @@ fn counter_keeps_host_save_across_restore_reset_and_restart() -> Result<(), Core
     pair.checkpoint()?;
     pair.close(LibretroSession::close)?;
 
-    let mut restarted = start()?;
+    let mut restarted = start(&rom)?;
     assert_ne!(restarted.battery()?, save);
     restarted.restore_battery(&save)?;
     restarted.step(Frame::default())?;
@@ -84,5 +85,46 @@ fn counter_keeps_host_save_across_restore_reset_and_restart() -> Result<(), Core
     save[0] += 1;
     assert_eq!(restarted.battery()?, save);
     restarted.close(LibretroSession::close)?;
+
+    // The export is process-global: close each session before loading a
+    // different board rather than starting parallel tests against one DLL.
+    for (chip, command, expected) in [(3, 0, 0x2000u16), (5, 9, 0x4000)] {
+        let mut probe = common::counter(false);
+        probe[0x7fd6] = chip;
+        probe[0x7ffd] = 0x90;
+        let mut code = Vec::new();
+        for value in [command, 1, 0x40, 0, 0x40] {
+            code.extend([0xa9, value, 0x8f, 0, 0x80, 0x20]); // STA $208000
+        }
+        for offset in 0x10..0x12 {
+            code.extend([0xaf, 0, 0x80, 0x20, 0x85, offset]); // reply to WRAM
+        }
+        code.extend([0x4c, 0, 0x80]);
+        probe[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+        let mut pair = start(&probe)?;
+        pair.step(Frame::default())?;
+        let ram = pair.memory(Channel::System, |s, host| {
+            s.read_memory(host, MemoryRegion::SystemRam)
+        })?;
+        assert_eq!(ram[0x10..0x12], expected.to_le_bytes());
+        let state = pair.checkpoint()?;
+        pair.reset(LibretroSession::reset)?;
+        pair.restore(&state)?;
+        assert!(pair.checkpoint()? == state);
+        pair.step(Frame::default())?;
+        pair.close(LibretroSession::close)?;
+    }
+    let mut clock = vec![0; 0x50_0000];
+    clock[0x40_8000..0x40_8002].copy_from_slice(&[0x80, 0xfe]);
+    clock[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
+    clock[0x40_fffd] = 0x80;
+    let mut pair = start(&clock)?;
+    pair.step(Frame::default())?;
+    let rtc = pair.memory(Channel::Rtc, |s, host| {
+        s.read_memory(host, MemoryRegion::Rtc)
+    })?;
+    assert_eq!(rtc.len(), 20);
+    assert_eq!(&rtc[6..13], &[1, 0, 1, 0, 0, 10, 6]);
+    pair.close(LibretroSession::close)?;
     Ok(())
 }

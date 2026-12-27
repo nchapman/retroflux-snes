@@ -44,13 +44,21 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   and [312-line PAL baseline](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/snes9x.h#L49-L50).
   Before claiming PAL, test field lengths, IRQ/VBlank timing, stereo counts,
   reset and state continuation with original probes and a separate PAL suite.
-- **DSP-1 is a cartridge coprocessor, not the sound DSP.** The
-  [loader](src/cart.rs) rejects cartridge types `$03` and `$05` as unsupported
-  DSP boards. Synthetic headers cover slow and fast LoROM and HiROM.
-  The reference distinguishes
-  [several DSP variants and three DSP-1 mappings](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/memmap.cpp#L2104-L2163).
-  Support would require board decoding, mapped data/status ports, independent
-  command arithmetic and tests for reset, save RAM and snapshots partway through a command.
+- **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
+  the three DSP-1 mappings, DSP-2, OBC1 and S-RTC. DSP-3 and DSP-4 still
+  fail at load. These additions are outside the frozen NTSC gameplay set.
+  Neutral launch comparisons do not establish playability. In particular,
+  OBC1 object RAM does not provide a Super Scope controller.
+- **[DSP-1](src/cart/dsp1/mod.rs) and [DSP-2](src/cart/dsp2.rs)** run commands,
+  not instructions or cycle-accurate busy timing. DSP-1 uses generated
+  trigonometric samples, integer geometry and approximate clipping rather
+  than a chip ROM. Rounding, extreme inputs and projection can differ.
+  The diagnostic data-ROM dump (`$1F` and aliases) fails the step explicitly.
+- **[S-RTC](src/cart/srtc.rs)** uses 20 frontend RTC bytes separate from SRAM.
+  Its deterministic initial date is 2000-01-01, not host local time. The clock
+  advances once per 60 emulated NTSC fields (50 PAL), not while powered off.
+  This differs from the pin's host seed and horizontal-counter tick site.
+  Only the serial cursor, mode and fractional second rewind with a snapshot.
 
 ## Next steps when accuracy work resumes
 

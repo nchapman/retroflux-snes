@@ -1,0 +1,166 @@
+//! Cartridge ports are byte-wide even on word and DMA transfers. Their
+//! volatile state belongs to the machine, not to the frontend save buffer.
+
+use super::dsp1::{Dsp1, Mapping};
+use super::dsp2::Dsp2;
+use super::srtc::Clock;
+use crate::state::Field;
+use retroflux_state::{Error, Kind, Reader, Result, Writer};
+
+#[derive(Clone)]
+pub(crate) enum Device {
+    None,
+    Clock(Clock),
+    Dsp1(Mapping, Box<Dsp1>),
+    Dsp2(Dsp2),
+    Obc1(Box<[u8; 8192]>),
+}
+
+impl Device {
+    pub(crate) fn clock(&self) -> Option<&Clock> {
+        if let Self::Clock(clock) = self {
+            Some(clock)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn clock_mut(&mut self) -> Option<&mut Clock> {
+        if let Self::Clock(clock) = self {
+            Some(clock)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn needs_data_rom(&self) -> bool {
+        matches!(self, Self::Dsp1(_, dsp) if dsp.rom_requested)
+    }
+
+    pub(crate) fn mapped(&self, bank: u8, offset: u16) -> bool {
+        match self {
+            Self::Dsp1(mapping, _) => mapping.mapped(bank, offset),
+            Self::None | Self::Clock(_) => false,
+            Self::Dsp2(_) => {
+                bank & 0x60 == 0x20 && matches!(offset, 0x6000..=0x6fff | 0x8000..=0xbfff)
+            }
+            Self::Obc1(_) => bank & 0x40 == 0 && (0x6000..=0x7fff).contains(&offset),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        match self {
+            Self::Clock(clock) => clock.reset(),
+            Self::None => (),
+            Self::Dsp1(_, dsp) => **dsp = Dsp1::default(),
+            Self::Dsp2(dsp) => *dsp = Dsp2::new(),
+            Self::Obc1(ram) => ram.fill(0xff),
+        }
+    }
+
+    pub(crate) fn read(&mut self, offset: u16) -> u8 {
+        match self {
+            Self::None | Self::Clock(_) => 0xff,
+            Self::Dsp1(mapping, dsp) => {
+                if mapping.data(offset) {
+                    dsp.read()
+                } else {
+                    0x80
+                }
+            }
+            Self::Dsp2(dsp) => dsp.read(),
+            Self::Obc1(ram) => ram[object_index(ram, offset)],
+        }
+    }
+
+    pub(crate) fn write(&mut self, offset: u16, value: u8) {
+        match self {
+            Self::None | Self::Clock(_) => (),
+            Self::Dsp1(mapping, dsp) => {
+                if mapping.data(offset) {
+                    dsp.write(value)
+                }
+            }
+            Self::Dsp2(dsp) => dsp.write(value),
+            Self::Obc1(ram) => {
+                let index = object_index(ram, offset);
+                if offset == 0x7ff4 {
+                    let shift = (ram[0x1ff6] & 3) * 2;
+                    ram[index] = ram[index] & !(3 << shift) | ((value & 3) << shift);
+                } else {
+                    ram[index] = value;
+                }
+                ram[usize::from(offset & 0x1fff)] = value;
+            }
+        }
+    }
+
+    pub(crate) fn state_size(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Clock(_) => Clock::SIZE,
+            Self::Dsp1(_, _) => Dsp1::SIZE,
+            Self::Dsp2(_) => Dsp2::SIZE,
+            Self::Obc1(ram) => ram.len(),
+        }
+    }
+
+    pub(crate) fn save(&self, out: &mut Writer<'_>) -> Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Clock(clock) => clock.save(out),
+            Self::Dsp1(_, dsp) => dsp.save(out),
+            Self::Dsp2(dsp) => dsp.save(out),
+            Self::Obc1(ram) => ram.save(out),
+        }
+    }
+
+    pub(crate) fn load(&mut self, input: &mut Reader<'_>) -> Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Clock(clock) => {
+                clock.load(input)?;
+                if !clock.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid S-RTC cursor"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Dsp1(_, dsp) => {
+                dsp.load(input)?;
+                if !dsp.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid DSP-1 stream"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Dsp2(dsp) => {
+                dsp.load(input)?;
+                if !dsp.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid DSP-2 stream"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Obc1(ram) => ram.load(input),
+        }
+    }
+}
+
+// The selector bytes are themselves readable RAM. Each page holds 128
+// four-byte sprites followed by one packed pair of attribute bits per sprite.
+fn object_index(ram: &[u8; 8192], offset: u16) -> usize {
+    let page = if ram[0x1ff5] & 1 == 0 { 0x1c00 } else { 0x1800 };
+    let sprite = usize::from(ram[0x1ff6] & 127);
+    match offset {
+        0x7ff0..=0x7ff3 => page + 4 * sprite + usize::from(offset & 3),
+        0x7ff4 => page + 512 + sprite / 4,
+        _ => usize::from(offset & 0x1fff),
+    }
+}
