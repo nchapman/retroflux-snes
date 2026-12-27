@@ -4,7 +4,9 @@
 use super::c4::C4;
 use super::dsp1::{Dsp1, Mapping};
 use super::dsp2::Dsp2;
+use super::dsp4::Dsp4;
 use super::sdd1;
+use super::seta::{St010, St011};
 use super::srtc::Clock;
 use crate::state::Field;
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
@@ -16,14 +18,26 @@ pub(crate) enum Device {
     // first 32 KiB are exported; keep the remaining tail in snapshots.
     Adx(Box<[u8; 16384]>),
     C4(C4),
+    St010(St010),
+    St011(St011),
+    St018,
     Clock(Clock),
     Sdd1([u8; 8]),
     Dsp1(Mapping, Box<Dsp1>),
     Dsp2(Dsp2),
+    Dsp4(Box<Dsp4>),
     Obc1(Box<[u8; 8192]>),
 }
 
 impl Device {
+    pub(super) fn is_seta_dsp(&self) -> bool {
+        matches!(self, Self::St010(_) | Self::St011(_))
+    }
+
+    pub(super) fn is_seta(&self) -> bool {
+        self.is_seta_dsp() || matches!(self, Self::St018)
+    }
+
     pub(crate) fn clock(&self) -> Option<&Clock> {
         if let Self::Clock(clock) = self {
             Some(clock)
@@ -47,6 +61,17 @@ impl Device {
     pub(crate) fn port(&self, bank: u8, offset: u16) -> Option<u16> {
         let mapped = match self {
             Self::Sdd1(_) => bank & 0x40 == 0 && (0x4800..=0x4807).contains(&offset),
+            Self::St010(_) | Self::St011(_) => match bank {
+                // The two DSP windows do not mirror at $E0-$EF. Use bit
+                // 15 of the port to distinguish the ST010 enable window.
+                0x60..=0x67 if offset < 0x4000 && matches!(self, Self::St010(_)) => {
+                    return Some(0x8000);
+                }
+                0x60..=0x67 => offset < 0x4000,
+                0x68..=0x6f => offset < 0x8000,
+                _ => false,
+            },
+            Self::St018 => bank & 0x40 == 0 && (0x3000..0x4000).contains(&offset),
             Self::Adx(_) => match bank & 0x7f {
                 // Disconnected slot ROM reads zero in the standalone map.
                 0x20..=0x5f => offset >= 0x8000,
@@ -58,6 +83,7 @@ impl Device {
             Self::Dsp2(_) => {
                 bank & 0x60 == 0x20 && matches!(offset, 0x6000..=0x6fff | 0x8000..=0xbfff)
             }
+            Self::Dsp4(_) => bank & 0x70 == 0x30 && offset >= 0x8000,
             Self::C4(_) | Self::Obc1(_) => bank & 0x40 == 0 && (0x6000..=0x7fff).contains(&offset),
         };
         mapped.then_some(offset)
@@ -67,17 +93,30 @@ impl Device {
         match self {
             Self::Clock(clock) => clock.reset(),
             Self::Sdd1(regs) => *regs = sdd1::RESET,
-            Self::None | Self::Adx(_) => (),
+            // The front-panel reset does not clear SETA command latches.
+            Self::None | Self::Adx(_) | Self::St010(_) | Self::St011(_) | Self::St018 => (),
             Self::Dsp1(_, dsp) => **dsp = Dsp1::default(),
             Self::Dsp2(dsp) => *dsp = Dsp2::new(),
+            Self::Dsp4(dsp) => **dsp = Dsp4::default(),
             Self::C4(chip) => chip.ram.fill(0),
             Self::Obc1(ram) => ram.fill(0xff),
         }
     }
 
-    pub(crate) fn read(&mut self, offset: u16) -> u8 {
+    pub(super) fn read(&mut self, offset: u16, ram: &[u8]) -> u8 {
         match self {
             Self::Sdd1(regs) => regs[usize::from(offset & 7)],
+            Self::St010(dsp) => dsp.read(offset, ram),
+            Self::St011(dsp) => dsp.read(offset, ram),
+            // ST018: both known replies and empty reads give the same
+            // byte. Status and the rest of the RISC window read zero.
+            Self::St018 => {
+                if offset == 0x3804 {
+                    0x81
+                } else {
+                    0
+                }
+            }
             Self::Adx(tail) => tail.get(usize::from(offset)).copied().unwrap_or(0),
             Self::None | Self::Clock(_) => 0xff,
             Self::Dsp1(mapping, dsp) => {
@@ -88,18 +127,28 @@ impl Device {
                 }
             }
             Self::Dsp2(dsp) => dsp.read(),
+            Self::Dsp4(dsp) => {
+                if offset < 0xc000 {
+                    dsp.read()
+                } else {
+                    0x80
+                }
+            }
             Self::C4(chip) => chip.read(offset),
             Self::Obc1(ram) => ram[object_index(ram, offset)],
         }
     }
 
     /// Returns true if a program ROM window was remapped.
-    pub(crate) fn write(&mut self, offset: u16, value: u8, rom: &[u8]) -> bool {
+    pub(crate) fn write(&mut self, offset: u16, value: u8, rom: &[u8], ram: &mut [u8]) -> bool {
         match self {
             Self::Sdd1(regs) => {
                 regs[usize::from(offset & 7)] = value;
                 return offset >= 0x4804;
             }
+            Self::St010(dsp) => dsp.write(offset, value, ram),
+            Self::St011(dsp) => dsp.write(offset, value, ram),
+            Self::St018 => (),
             Self::Adx(tail) => {
                 if let Some(slot) = tail.get_mut(usize::from(offset)) {
                     *slot = value;
@@ -112,6 +161,11 @@ impl Device {
                 }
             }
             Self::Dsp2(dsp) => dsp.write(value),
+            Self::Dsp4(dsp) => {
+                if offset < 0xc000 {
+                    dsp.write(value);
+                }
+            }
             Self::C4(chip) => chip.write(offset, value, rom),
             Self::Obc1(ram) => {
                 let index = object_index(ram, offset);
@@ -129,12 +183,15 @@ impl Device {
 
     pub(crate) fn state_size(&self) -> usize {
         match self {
-            Self::None => 0,
             Self::Sdd1(regs) => regs.len(),
+            Self::None | Self::St018 => 0,
+            Self::St010(_) => St010::SIZE,
+            Self::St011(_) => St011::SIZE,
             Self::Adx(tail) => tail.len(),
             Self::Clock(_) => Clock::SIZE,
             Self::Dsp1(_, _) => Dsp1::SIZE,
             Self::Dsp2(_) => Dsp2::SIZE,
+            Self::Dsp4(_) => Dsp4::SIZE,
             Self::C4(chip) => chip.ram.len(),
             Self::Obc1(ram) => ram.len(),
         }
@@ -142,12 +199,15 @@ impl Device {
 
     pub(crate) fn save(&self, out: &mut Writer<'_>) -> Result<()> {
         match self {
-            Self::None => Ok(()),
+            Self::None | Self::St018 => Ok(()),
+            Self::St010(dsp) => dsp.save(out),
+            Self::St011(dsp) => dsp.save(out),
             Self::Clock(clock) => clock.save(out),
             Self::Sdd1(regs) => regs.save(out),
             Self::Adx(tail) => tail.save(out),
             Self::Dsp1(_, dsp) => dsp.save(out),
             Self::Dsp2(dsp) => dsp.save(out),
+            Self::Dsp4(dsp) => dsp.save(out),
             Self::C4(chip) => chip.ram.save(out),
             Self::Obc1(ram) => ram.save(out),
         }
@@ -155,8 +215,28 @@ impl Device {
 
     pub(crate) fn load(&mut self, input: &mut Reader<'_>) -> Result<()> {
         match self {
-            Self::None => Ok(()),
             Self::Sdd1(regs) => regs.load(input),
+            Self::None | Self::St018 => Ok(()),
+            Self::St010(dsp) => {
+                dsp.load(input)?;
+                if !dsp.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid ST010 latches"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::St011(dsp) => {
+                dsp.load(input)?;
+                if !dsp.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid ST011 packet"),
+                    ));
+                }
+                Ok(())
+            }
             Self::Clock(clock) => {
                 clock.load(input)?;
                 if !clock.valid() {
@@ -183,6 +263,16 @@ impl Device {
                     return Err(Error::new(
                         input.position(),
                         Kind::Invariant("invalid DSP-2 stream"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Dsp4(dsp) => {
+                dsp.load(input)?;
+                if !dsp.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid DSP-4 stream"),
                     ));
                 }
                 Ok(())

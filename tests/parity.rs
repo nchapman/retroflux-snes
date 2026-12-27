@@ -107,8 +107,9 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     // The export is process-global: close each session before loading a
     // different board rather than starting parallel tests against one DLL.
     for (probe, expected) in [
-        (dsp_probe(3, 0), 0x2000u16),
-        (dsp_probe(5, 9), 0x4000),
+        (dsp_probe(0x20, 3, 0x20, &[0]), 0x2000u16),
+        (dsp_probe(0x20, 5, 0x20, &[9]), 0x4000),
+        (dsp_probe(0x30, 3, 0x30, &[0, 0]), 0x4000),
         (c4_probe(), 0x105),
     ] {
         let mut pair = start(&probe)?;
@@ -194,16 +195,17 @@ fn sdd1_probe() -> Vec<u8> {
     rom
 }
 
-fn dsp_probe(chip: u8, command: u8) -> Vec<u8> {
+fn dsp_probe(mode: u8, chip: u8, bank: u8, command: &[u8]) -> Vec<u8> {
     let mut probe = common::counter(false);
+    probe[0x7fd5] = mode;
     probe[0x7fd6] = chip;
     probe[0x7ffd] = 0x90;
     let mut code = Vec::new();
-    for value in [command, 1, 0x40, 0, 0x40] {
-        code.extend([0xa9, value, 0x8f, 0, 0x80, 0x20]); // STA $208000
+    for value in command.iter().copied().chain([1, 0x40, 0, 0x40]) {
+        code.extend([0xa9, value, 0x8f, 0, 0x80, bank]); // STA long to DSP
     }
     for offset in 0x10..0x12 {
-        code.extend([0xaf, 0, 0x80, 0x20, 0x85, offset]); // reply to WRAM
+        code.extend([0xaf, 0, 0x80, bank, 0x85, offset]); // reply to WRAM
     }
     code.extend([0x4c, 0, 0x80]);
     probe[0x1000..0x1000 + code.len()].copy_from_slice(&code);

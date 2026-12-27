@@ -32,7 +32,10 @@ selection and packed attributes, `sdd1.c`, `ppu.cpp` and `dma.cpp` for S-DD1
 mapping and transfer behavior, and `srtc.c`, `cpuexec.cpp` and the libretro
 adapter for the serial clock and persistence contract. For SA-1, the same
 revision's `sa1.cpp`, `sa1cpu.cpp`, `sa1hw.c` and `cpuops.cpp` describe bus
-windows, DMA, interrupt vectors and interleaved execution. Original cartridge
+windows, DMA, interrupt vectors and interleaved execution. For SETA, observed
+`memmap.cpp`, `seta.c` and the adapter for board selection, port behavior
+and exported save size. ST010 uses generated integer trigonometry and a
+reciprocal-depth projection, not reference data. Original cartridge
 probes exercise ports, arithmetic, reset and snapshot continuation. No
 reference code, data tables or chip firmware ship here. See the
 [known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).

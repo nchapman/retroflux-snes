@@ -159,7 +159,7 @@ impl System {
             rom_operands: None,
             cpu_irq_changing: 0,
         };
-        system.cart.initialize_ram();
+        system.cart.clear_sram();
         system
     }
 
@@ -285,7 +285,7 @@ impl System {
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
-        } else if !self.cart.has_full_rom_bank(bank) {
+        } else if !self.cart.rom_connected(bank, offset) {
             return Target::Open;
         }
         Target::Rom(self.cart.rom_index(address))
@@ -315,7 +315,7 @@ impl System {
                 value
             }
             Target::Sa1(addr) => self.sa1_port(addr, None),
-            Target::Device(offset) => self.cart.device.read(offset),
+            Target::Device(offset) => self.cart.read_device(offset),
             Target::Open => self.open_bus,
         }
     }
@@ -629,7 +629,7 @@ impl System {
         let value = match self.target(next) {
             Target::Ppu(_) => self.peek_ppu(next as u16),
             Target::Sa1(addr) => self.sa1_port(addr, None),
-            Target::Device(offset) => self.cart.device.read(offset),
+            Target::Device(offset) => self.cart.read_device(offset),
             _ => self.peek_io(next as u16),
         };
         #[cfg(feature = "registers")]

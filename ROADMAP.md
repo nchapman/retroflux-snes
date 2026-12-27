@@ -61,8 +61,8 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   [`bsx.c`](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/bsx.c#L286-L298).
   This does not implement flash packs, dynamic mapping, PSRAM or streams.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
-  C4, the three DSP-1 mappings, DSP-2, OBC1, S-DD1 and S-RTC. DSP-3 and DSP-4 still
-  fail at load. These additions are outside the frozen NTSC gameplay set.
+  C4, the three DSP-1 mappings, DSP-2, DSP-4, OBC1, S-DD1 and S-RTC. DSP-3 still
+  fails at load. These additions are outside the frozen NTSC gameplay set.
   Neutral launch comparisons do not establish playability. In particular,
   OBC1 object RAM does not provide a Super Scope controller.
 - **[C4](src/cart/c4/mod.rs)** maps an 8 KiB volatile workspace in LoROM
@@ -75,12 +75,27 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   trigonometric samples, integer geometry and approximate clipping rather
   than a chip ROM. Rounding, extreme inputs and projection can differ.
   The diagnostic data-ROM dump (`$1F` and aliases) fails the step explicitly.
+- **[DSP-4](src/cart/dsp4/mod.rs)** handles streamed road, window, lighting
+  and sprite commands, including partial packets and raster replies across
+  snapshots. The status port is always ready. Geometry and clipping are
+  command-level approximations, not firmware or cycle-accurate simulation.
 - **[S-DD1](src/cart/sdd1.rs)** decodes fixed-source ROM DMA one byte at
   a time. The [pinned DMA behavior](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/dma.cpp#L128-L157)
   treats any nonzero `$4801` as a one-shot request rather than gating each
   channel with `$4800`. This is not a claim of cycle-accurate chip timing.
   Snapshots preserve the registers, including pending requests and ROM page
   selections. Battery RAM remains a separate frontend save.
+- **[SETA](src/cart/seta.rs)** uses a zero-filled 4 KiB save shared with
+  the cartridge. ST010 runs commands `$01`–`$08` immediately. Generated
+  angles and rotation coefficients can differ from the pin's lookups;
+  ranking is bounded to 32 entries. ST011 provides packet framing, status
+  and result clears, not a shogi engine. Its extra 28 KiB and packet cursor
+  are volatile snapshot data. ST018 only reproduces the pin's observable
+  handshake: `$3804` returns `$81` for idle and both known exchanges, and
+  status is zero. There is no ARM execution or firmware. Matching a startup
+  picture cannot establish support for later game logic. With automatic
+  overscan, the adapter can report a height change one step earlier than
+  the pin even for plain LoROM, despite matching pixels and audio.
 - **[S-RTC](src/cart/srtc.rs)** uses 20 frontend RTC bytes separate from SRAM.
   Its deterministic initial date is 2000-01-01, not host local time. The clock
   advances once per 60 emulated NTSC fields (50 PAL), not while powered off.

@@ -6,7 +6,9 @@ mod c4;
 mod device;
 mod dsp1;
 mod dsp2;
+mod dsp4;
 mod sdd1;
+mod seta;
 mod srtc;
 
 use device::Device;
@@ -120,7 +122,9 @@ impl Cartridge {
             device = Device::Adx(crate::util::boxed_array(crate::system::SRAM_FILL));
         }
         let size = (rom.len() + 0x1fff) & !0x1fff;
-        let sram_len = if adx {
+        let sram_len = if device.is_seta() {
+            4096
+        } else if adx {
             0x8000
         } else if header.sram_size == 0 {
             0
@@ -136,12 +140,13 @@ impl Cartridge {
             && rom[0x7fda] == 0x33
             && rom[0x7fb2] == b'Z';
         let battery = sram_len != 0
-            && (adx
+            && (device.is_seta()
+                || adx
                 || broadcast
                 || (sa1 && header.chip == 0x35)
                 || header.chip == 2
                 || (!matches!(device, Device::None) && header.chip & 15 == 5));
-        let sram_full_half = header.rom_size <= 11 && header.sram_size <= 5;
+        let sram_full_half = header.rom_size <= 11 && (device.is_seta() || header.sram_size <= 5);
         // The reference reads a fixed-size ROM buffer: bytes beyond the
         // file are zero up to the calculated size.
         let mut rom = rom.to_vec();
@@ -191,6 +196,23 @@ impl Cartridge {
         self.pal
     }
 
+    pub(crate) fn sram_fill(&self) -> u8 {
+        if self.broadcast || self.device.is_seta() {
+            0
+        } else {
+            crate::system::SRAM_FILL
+        }
+    }
+
+    pub(crate) fn clear_sram(&mut self) {
+        let fill = self.sram_fill();
+        self.sram.fill(fill);
+    }
+
+    pub(crate) fn read_device(&mut self, port: u16) -> u8 {
+        self.device.read(port, &self.sram)
+    }
+
     pub(crate) fn battery_bytes(&self) -> usize {
         if self.battery { self.sram.len() } else { 0 }
     }
@@ -212,15 +234,6 @@ impl Cartridge {
 
     pub(crate) fn sram_mut(&mut self) -> &mut [u8] {
         &mut self.sram
-    }
-
-    pub(crate) fn initialize_ram(&mut self) {
-        let value = if self.broadcast {
-            0
-        } else {
-            crate::system::SRAM_FILL
-        };
-        self.sram.fill(value);
     }
 
     /// Whether the cartridge carries save or work RAM.
@@ -309,7 +322,7 @@ impl Cartridge {
     }
 
     pub(crate) fn write_device(&mut self, offset: u16, value: u8) -> bool {
-        self.device.write(offset, value, &self.rom)
+        self.device.write(offset, value, &self.rom, &mut self.sram)
     }
 
     /// The ROM image.
@@ -334,11 +347,11 @@ impl Cartridge {
         matches!(self.device, Device::Adx(_))
     }
 
-    pub(crate) fn has_full_rom_bank(&self, bank: u8) -> bool {
+    pub(crate) fn rom_connected(&self, bank: u8, offset: u16) -> bool {
         match self.device {
             Device::Adx(_) => false,
             Device::Sdd1(_) => matches!(bank, 0x60..=0x7d | 0xc0..=0xff),
-            _ => !self.slotted,
+            _ => !self.slotted && (offset >= 0x8000 || !self.device.is_seta_dsp()),
         }
     }
 
@@ -596,7 +609,7 @@ impl Header {
         let id = (u16::from(self.chip) << 8) | u16::from(self.map_mode);
         let name = match id {
             0x0530 if self.maker == 0xb2 => "DSP-3",
-            0x0330 => "DSP-4",
+            0x0330 if layout == Layout::LoRom => return Ok(Device::Dsp4(Box::default())),
             0x0320 | 0x0530 if layout == Layout::LoRom => {
                 let mapping = if size > 0x10_0000 {
                     dsp1::Mapping::Large
@@ -622,6 +635,14 @@ impl Header {
             0x1320 | 0x1420 | 0x1520 | 0x1a20 => "SuperFX",
             0x4332 | 0x4532 if layout == Layout::LoRom => return Ok(Device::Sdd1(sdd1::RESET)),
             0x4332 | 0x4532 => "S-DD1",
+            0xf530 if layout == Layout::LoRom => return Ok(Device::St018),
+            0xf630 if layout == Layout::LoRom => {
+                return Ok(if self.rom_size == 9 {
+                    Device::St011(seta::St011::new())
+                } else {
+                    Device::St010(seta::St010::default())
+                });
+            }
             0xf530 => "ST018",
             0xf630 => "ST010/ST011",
             0xf320 if layout == Layout::LoRom => return Ok(Device::C4(c4::C4::new())),
@@ -837,15 +858,30 @@ mod tests {
     }
 
     #[test]
-    fn dsp3_and_dsp4_are_not_confused_with_dsp1() {
-        for (chip, maker, expected) in [(5, 0xb2, "DSP-3"), (3, 0, "DSP-4")] {
-            let mut rom = image(0x2_0000);
-            rom[0x7fd5..0x7fdb].copy_from_slice(&[0x30, chip, 7, 0, 0, maker]);
-            rom[0x7ffd] = 0x80;
-            assert!(
-                matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == expected)
-            );
+    fn dsp3_is_not_confused_with_dsp1() {
+        let mut rom = image(0x2_0000);
+        rom[0x7fd5..0x7fdb].copy_from_slice(&[0x30, 5, 7, 0, 0, 0xb2]);
+        rom[0x7ffd] = 0x80;
+        assert!(
+            matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == "DSP-3")
+        );
+    }
+
+    #[test]
+    fn dsp4_word_stream_crosses_bank_mirrors_but_not_status_or_rom() {
+        let mut rom = image(0x2_0000);
+        rom[0x7fd5..0x7fdb].copy_from_slice(&[0x30, 3, 7, 0, 0, 0]);
+        rom[0x7ffd] = 0x80;
+        let mut sys = crate::system::System::new(Cartridge::load(&rom).unwrap());
+        assert_eq!(sys.peek(0x2f8000), 0);
+        assert_eq!(sys.peek(0x308000), 0xff);
+        for byte in [0, 0, 0xfd, 0xff, 4, 0] {
+            sys.poke(byte, 0x308000);
+            sys.poke(1, 0xbfc000);
         }
+        assert_eq!(sys.peek(0x3fffff), 0x80);
+        assert_eq!(sys.peek(0xbfbfff), 0xf4);
+        assert_eq!(sys.peek(0x308001), 0xff);
     }
 
     #[test]

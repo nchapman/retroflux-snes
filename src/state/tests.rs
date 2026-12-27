@@ -195,6 +195,30 @@ fn dsp2_resumes_both_halves_of_a_transfer_without_rewinding_saves() {
 }
 
 #[test]
+fn dsp4_reset_drops_reply_and_restore_resumes_object_stream() {
+    let mut core = enhanced(0x30, 3);
+    assert_eq!(core.system.cart.battery_bytes(), 0);
+    for word in [
+        14, 5, 9, 100, 50, 0, 0, 255, 0, 220, 80, 0x9000, 0x8000, 10, 30, 20, 10, 16384, 55,
+    ] {
+        core.system.write_word(word, 0x308000, bus::Wrap::Bank);
+    }
+    assert_eq!(core.system.peek(0xbf8000), 40);
+    let state = capture(&core);
+    core.reset();
+    assert_eq!(core.system.peek(0x308000), 0xff);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.peek(0x308000), 0);
+    for word in [5, 3, 0, 0x2001, 1, 4] {
+        core.system.write_word(word, 0xbfbffe, bus::Wrap::Bank);
+    }
+    // Small tile at (124,66), relative to the projected vehicle.
+    for word in [1, 0x427c, 0x2004, 0] {
+        assert_eq!(core.system.read_word(0x308000, bus::Wrap::Bank), word);
+    }
+}
+
+#[test]
 fn obc1_keeps_object_pages_and_packed_attributes_separate_from_saves() {
     let mut core = enhanced(0x30, 0x25);
     let sys = &mut core.system;
@@ -266,10 +290,11 @@ fn srtc_preserves_host_calendar_but_restores_the_serial_cursor() {
 
 #[test]
 fn rejected_stream_positions_leave_the_live_transfer_untouched() {
-    // Offset of the remaining-input counter in each device suffix.
-    for (chip, offset) in [(3, 15), (5, 512)] {
-        let mut core = enhanced(0x20, chip);
-        core.system.poke(if chip == 3 { 0 } else { 9 }, 0x208000);
+    // Offset of the input cursor in each device suffix.
+    for (mode, chip, offset) in [(0x20, 3, 15), (0x20, 5, 512), (0x30, 3, 3)] {
+        let mut core = enhanced(mode, chip);
+        let port = if mode == 0x30 { 0x308000 } else { 0x208000 };
+        core.system.poke(if chip == 3 { 0 } else { 9 }, port);
         let before = capture(&core);
         let mut bad = before.clone();
         let (payload, digest) = bad.split_at_mut(before.len() - DIGEST);
@@ -334,4 +359,128 @@ fn c4_dma_and_math_resume_from_volatile_ports_without_a_save() {
     assert_eq!(core.system.peek(0x007f88), 0);
     core.reset();
     assert_eq!(core.system.peek(0x007f83), 0);
+}
+
+fn seta(chip: u8, size: u8) -> Core {
+    let mut rom = vec![0; 0x8000];
+    rom[..2].copy_from_slice(&[0x80, 0xfe]);
+    rom[0x7fd5..=0x7fd8].copy_from_slice(&[0x30, chip, size, 0]);
+    rom[0x7ffd] = 0x80;
+    let core = Core::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(core.save_ram_bytes(), 4096);
+    let mut save = vec![0xff; 4096];
+    core.init_save_ram(&mut save);
+    assert_eq!(save, vec![0; 4096]);
+    core
+}
+
+#[test]
+fn seta_st010_control_and_execute_are_latches_not_battery_bytes() {
+    let mut core = seta(0xf6, 10);
+    let s = &mut core.system;
+    s.open_bus = 0x55;
+    for addr in [0x40_0000, 0x60_4000, 0x67_7fff, 0xe8_0000] {
+        assert_eq!(s.peek(addr), 0x55);
+    }
+    assert_eq!(s.peek(0x40_8000), 0x80);
+    assert_eq!(s.peek(0x67_3fff), 0x80);
+    s.poke(6, 0x68_0020);
+    s.poke(0x80, 0x68_0021);
+    assert_eq!(s.peek(0x68_0020), 0);
+    assert_eq!(s.peek(0x70_0021), 0x80);
+    s.poke(0, 0x67_3fff);
+    s.poke(6, 0x6f_7020);
+    s.poke(3, 0x68_0021);
+    let state = capture(&core);
+    core.system.poke(4, 0x68_0020);
+    core.system.poke(7, 0xf0_8000);
+    core.unserialize(&state).unwrap();
+    core.reset();
+    let s = &mut core.system;
+    assert_eq!(s.peek(0x68_1020), 6);
+    assert_eq!(s.peek(0x68_1021), 3);
+    assert_eq!(s.peek(0x68_0000), 7);
+    s.poke(9, 0x68_0002);
+    s.poke(0x80, 0x6f_7021);
+    assert_eq!(s.peek(0x70_0010), 126);
+    assert_eq!(s.peek(0x70_0020), 4);
+    assert_eq!(s.peek(0x70_0021), 0x80);
+    assert_eq!(s.peek(0x68_0020), 0);
+    assert_eq!(s.peek(0x68_0021), 0);
+}
+
+#[test]
+fn seta_st011_snapshot_resumes_packet_and_volatile_tail_only() {
+    let mut core = seta(0xf6, 9);
+    let s = &mut core.system;
+    s.poke(3, 0x60_0001);
+    assert_eq!(s.peek(0x68_0001), 0xff);
+    assert_eq!(s.peek(0x70_0001), 3);
+    s.poke(8, 0x6f_7fff);
+    s.poke(1, 0x60_0000);
+    for _ in 0..127 {
+        s.poke(4, 0x68_0000);
+    }
+    let state = capture(&core);
+    core.system.poke(0, 0x68_7fff);
+    core.system.poke(0, 0x68_0000);
+    core.system.poke(42, 0x70_012c);
+    core.unserialize(&state).unwrap();
+    let s = &mut core.system;
+    assert_eq!(s.peek(0x68_7fff), 8);
+    s.poke(5, 0x68_0000);
+    assert_eq!(s.peek(0x68_012c), 42);
+    s.poke(2, 0x68_0000);
+    for _ in 0..4 {
+        s.poke(4, 0x68_0000);
+    }
+    assert_eq!(s.peek(0x68_012c), 42);
+    s.poke(42, 0x68_012d);
+    s.poke(42, 0x68_012e);
+    s.poke(5, 0x68_0000);
+    assert_eq!(&s.cart.sram()[0x12c..0x12f], &[0, 42, 0]);
+    s.poke(42, 0x68_012e);
+    assert_eq!(s.peek(0x68_012e), 0);
+    s.poke(42, 0x70_012e);
+    s.poke(14, 0x68_0000);
+    assert_eq!(&s.cart.sram()[0x12c..0x12f], &[0, 0, 42]);
+}
+
+#[test]
+fn seta_st018_status_and_handshake_override_only_system_bank_ports() {
+    let mut core = seta(0xf5, 9);
+    let s = &mut core.system;
+    assert_eq!(s.peek(0x40_0000), 0x80);
+    assert_eq!(s.peek(0x00_3804), 0x81);
+    for opcode in [1, 0xff] {
+        for byte in [0, opcode, 0] {
+            s.poke(byte, 0xbf_3804);
+        }
+        assert_eq!(s.peek(0x80_3800), 0);
+        for _ in 0..2 {
+            s.poke(0xff, 0x3f_3802);
+            for _ in 0..3 {
+                assert_eq!(s.peek(0x00_3804), 0x81);
+            }
+        }
+        assert_eq!(s.peek(0x00_3802), 0);
+        assert_eq!(s.peek(0x70_0802), 0);
+    }
+}
+
+#[test]
+fn seta_rejects_busy_latch_or_impossible_packet_length_atomically() {
+    for size in [9, 10] {
+        let mut core = seta(0xf6, size);
+        core.system.poke(1, 0x60_0000);
+        core.system.poke(4, 0x68_0020);
+        let before = capture(&core);
+        let mut bad = before.clone();
+        let (payload, digest) = bad.split_at_mut(before.len() - DIGEST);
+        // ST010 completes synchronously; ST011 packets never exceed 128 bytes.
+        *payload.last_mut().unwrap() = 0xff;
+        digest.copy_from_slice(blake3::hash(payload).as_bytes());
+        assert!(core.unserialize(&bad).is_err());
+        assert!(capture(&core) == before);
+    }
 }

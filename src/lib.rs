@@ -190,7 +190,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
     }
 
     fn init_save_ram(&self, bytes: &mut [u8]) {
-        bytes.fill(system::SRAM_FILL);
+        bytes.fill(self.system.cart.sram_fill());
     }
 
     fn rtc_bytes(&self) -> usize {
