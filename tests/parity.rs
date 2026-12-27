@@ -139,6 +139,7 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     pair.step(Frame::default())?;
     pair.close(LibretroSession::close)?;
 
+    spc7110(start)?;
     let mut clock = vec![0; 0x50_0000];
     clock[0x40_8000..0x40_8002].copy_from_slice(&[0x80, 0xfe]);
     clock[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
@@ -224,4 +225,47 @@ fn c4_probe() -> Vec<u8> {
     ];
     rom[..code.len()].copy_from_slice(&code);
     rom
+}
+
+fn spc7110(
+    start: impl FnOnce(&[u8]) -> Result<Parity<Core, LibretroSession>, CoreError>,
+) -> Result<(), CoreError> {
+    // SPC7110: stream a byte to battery RAM and set an RTC digit. A reset
+    // must restart the device without taking either save away from the host.
+    let mut board = vec![0; 0x20_0000];
+    board[0xffd5..0xffd9].copy_from_slice(&[0x3a, 0xf9, 11, 3]);
+    board[0xffde..0xffe0].fill(0xff);
+    board[0xfffd] = 0x80;
+    board[0x10_0000..0x10_0004].copy_from_slice(&[0, 0, 1, 0]);
+    board[0x10_0100..0x10_0102].copy_from_slice(&[211, 26]);
+    let mut program = vec![
+        0x9c, 6, 0x48, // start directory entry zero
+        0xad, 0, 0x48, // first decoded byte
+        0x8d, 0, 0x60, // store in SRAM
+    ];
+    for (port, value) in [(0x40, 1), (0x41, 3), (0x41, 0), (0x41, 7)] {
+        program.extend([0xa9, value, 0x8d, port, 0x48]);
+    }
+    program.extend([0x80, 0xfe]);
+    board[0x8000..0x8000 + program.len()].copy_from_slice(&program);
+    let mut pair = start(&board)?;
+    pair.step(Frame::default())?;
+    let state = pair.checkpoint()?;
+    assert_eq!(pair.battery()?[0], 0xc0);
+    let newer = vec![0xab; 8192];
+    pair.restore_battery(&newer)?;
+    pair.reset(LibretroSession::reset)?;
+    pair.restore(&state)?;
+    assert_eq!(pair.battery()?, newer);
+    let calendar = pair.memory(Channel::Rtc, |s, host| {
+        s.read_memory(host, MemoryRegion::Rtc)
+    })?;
+    assert_eq!(calendar.len(), 20);
+    assert_eq!(calendar[0], 7);
+    assert!(pair.checkpoint()? == state);
+    pair.step(Frame::default())?;
+    assert_eq!(pair.battery()?, newer);
+    pair.close(LibretroSession::close)?;
+
+    Ok(())
 }

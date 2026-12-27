@@ -24,7 +24,7 @@ retroflux run --core ./retroflux_snes_libretro.dylib game.sfc
 
 Use plain LoROM or HiROM cartridges and up to two standard controllers.
 Development builds also have [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
-for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1 and S-RTC. DSP-1 math is approximate.
+for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC and SPC7110. DSP-1 math is approximate.
 Its diagnostic ROM dump stops with an error; no chip firmware is bundled.
 PAL, multitaps and special controllers remain outside the supported scope.
 The core also advertises `.swc`, `.fig`, `.bs` and `.st`, but a filename
@@ -39,7 +39,7 @@ presses through, for example when replaying a recording that needs them.
 
 ## Snapshots and cartridge saves
 
-**Loading a snapshot does not rewind battery saves or the S-RTC calendar.** To resume with the same
+**Loading a snapshot does not rewind battery saves or RTC calendars.** To resume with the same
 persistent data, restore the matching frontend save first, then the snapshot.
 Use the **same image bytes** (including any copier header) and the same
 `opposing_directions` setting. Snes9x states and old v1 snapshots won't load.

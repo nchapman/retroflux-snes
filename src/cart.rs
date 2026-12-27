@@ -9,6 +9,7 @@ mod dsp2;
 mod dsp4;
 mod sdd1;
 mod seta;
+mod spc7110;
 mod srtc;
 
 use device::Device;
@@ -90,6 +91,7 @@ impl Cartridge {
         // Standard big-first ExHiROM places the reset bank and header in
         // the second chip. Inspect its board type before accepting the image.
         let extended = rom.len() >= 0x41_0000
+            && !matches!(&rom[0xffd5..=0xffd6], [0x3a, 0xf5 | 0xf9])
             && rom[0x40_ffd5] == 0x35
             && rom[0x40_ffd7] == 13
             && rom[0x40_fffd] & 0x80 != 0;
@@ -144,6 +146,7 @@ impl Cartridge {
                 || adx
                 || broadcast
                 || (sa1 && header.chip == 0x35)
+                || matches!(device, Device::Spc7110(_))
                 || header.chip == 2
                 || (!matches!(device, Device::None) && header.chip & 15 == 5));
         let sram_full_half = header.rom_size <= 11 && (device.is_seta() || header.sram_size <= 5);
@@ -209,10 +212,6 @@ impl Cartridge {
         self.sram.fill(fill);
     }
 
-    pub(crate) fn read_device(&mut self, port: u16) -> u8 {
-        self.device.read(port, &self.sram)
-    }
-
     pub(crate) fn battery_bytes(&self) -> usize {
         if self.battery { self.sram.len() } else { 0 }
     }
@@ -262,6 +261,10 @@ impl Cartridge {
                 _ => false,
             };
             return mapped.then(|| ((u32::from(bank) << 15) | offset) as usize);
+        }
+        if self.is_spc7110() {
+            return (matches!(bank, 0 | 0x30) && (0x6000..0x8000).contains(&offset))
+                .then_some((offset & 0x1fff) as usize);
         }
         if self.is_adx() {
             return match bank & 0x7f {
@@ -343,6 +346,21 @@ impl Cartridge {
             | u16::from(self.rom.get(index + 1).copied().unwrap_or(0)) << 8
     }
 
+    pub(crate) fn is_spc7110(&self) -> bool {
+        matches!(self.device, Device::Spc7110(_))
+    }
+
+    pub(crate) fn device_read(&mut self, port: u16, open: u8) -> u8 {
+        self.device.read(port, &self.sram, &self.rom, open)
+    }
+
+    pub(crate) fn mapped_rom(&self, address: u32) -> Option<usize> {
+        if let Device::Spc7110(chip) = &self.device {
+            return chip.map(address, self.size);
+        }
+        Some(self.rom_index(address))
+    }
+
     pub(crate) fn is_adx(&self) -> bool {
         matches!(self.device, Device::Adx(_))
     }
@@ -398,6 +416,11 @@ impl Cartridge {
     /// Read a byte from ROM. `offset` is the unmapped linear image position,
     /// which may exceed `size`; mirroring follows the board's address lines.
     pub(crate) fn read(&self, offset: usize) -> u8 {
+        // The expanded SPC7110 program socket is outside the loaded image.
+        // It reads zero, not a mirror of a populated data page.
+        if offset >= self.size && self.is_spc7110() {
+            return 0;
+        }
         self.rom[mirror(self.size, offset)]
     }
 }
@@ -628,6 +651,12 @@ impl Header {
             0x0300..=0x03ff | 0x0500..=0x05ff => "DSP",
             0x5535 if layout == Layout::HiRom => return Ok(Device::Clock(srtc::Clock::new())),
             0x5535 => "S-RTC",
+            0xf53a | 0xf93a if layout == Layout::HiRom && size > 0x10_0000 => {
+                return Ok(Device::Spc7110(Box::new(spc7110::Spc7110::new(
+                    self.chip == 0xf9,
+                    self.rom_size >= 13,
+                ))));
+            }
             0xf53a | 0xf93a => "SPC7110",
             0x2530 => "OBC1",
             0x3423 | 0x3523 if layout == Layout::LoRom => return Ok(Device::None),
@@ -797,7 +826,7 @@ mod tests {
         assert_eq!(cart.rom_index(0xff_1234), 0x3f_1234);
         rom[0x40_ffd6] = 0x55;
         let clock_cart = Cartridge::load(&rom).unwrap();
-        assert!(clock_cart.device.clock().is_some());
+        assert!(clock_cart.device.rtc().is_some());
         assert_eq!(clock_cart.rom_index(0x00_fffc), 0x40_fffc);
     }
 

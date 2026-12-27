@@ -288,7 +288,9 @@ impl System {
         } else if !self.cart.rom_connected(bank, offset) {
             return Target::Open;
         }
-        Target::Rom(self.cart.rom_index(address))
+        self.cart
+            .mapped_rom(address)
+            .map_or(Target::Open, Target::Rom)
     }
 
     /// Read a byte without charging cycles or side-effect-free guarantees.
@@ -315,7 +317,7 @@ impl System {
                 value
             }
             Target::Sa1(addr) => self.sa1_port(addr, None),
-            Target::Device(offset) => self.cart.read_device(offset),
+            Target::Device(offset) => self.cart.device_read(offset, self.open_bus),
             Target::Open => self.open_bus,
         }
     }
@@ -629,7 +631,7 @@ impl System {
         let value = match self.target(next) {
             Target::Ppu(_) => self.peek_ppu(next as u16),
             Target::Sa1(addr) => self.sa1_port(addr, None),
-            Target::Device(offset) => self.cart.read_device(offset),
+            Target::Device(offset) => self.cart.device_read(offset, self.open_bus),
             _ => self.peek_io(next as u16),
         };
         #[cfg(feature = "registers")]

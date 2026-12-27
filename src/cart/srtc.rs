@@ -144,7 +144,7 @@ impl Clock {
     }
 }
 
-fn days(year: u32, month: u8) -> u8 {
+pub(super) fn days(year: u32, month: u8) -> u8 {
     match month {
         4 | 6 | 9 | 11 => 30,
         2 if year.is_multiple_of(400) || year.is_multiple_of(4) && !year.is_multiple_of(100) => 29,

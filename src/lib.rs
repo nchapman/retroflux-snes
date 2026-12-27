@@ -194,16 +194,12 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
     }
 
     fn rtc_bytes(&self) -> usize {
-        self.system
-            .cart
-            .device
-            .clock()
-            .map_or(0, |clock| clock.storage.len())
+        self.system.cart.device.rtc().map_or(0, |clock| clock.len())
     }
 
     fn init_rtc(&self, bytes: &mut [u8]) {
-        if let Some(clock) = self.system.cart.device.clock() {
-            bytes.copy_from_slice(&clock.storage);
+        if let Some(clock) = self.system.cart.device.rtc() {
+            bytes.copy_from_slice(clock);
         }
     }
 
@@ -254,12 +250,12 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         for (slot, cell) in self.system.cart.sram_mut().iter_mut().zip(battery) {
             *slot = cell.get();
         }
-        if let Some(clock) = self.system.cart.device.clock_mut() {
-            frame.copy_rtc_into(&mut clock.storage)?;
+        if let Some(clock) = self.system.cart.device.rtc_mut() {
+            frame.copy_rtc_into(clock)?;
         }
         self.system.run_frame(&mut self.cpu);
-        if let Some(clock) = self.system.cart.device.clock() {
-            frame.copy_rtc_from(&clock.storage)?;
+        if let Some(clock) = self.system.cart.device.rtc() {
+            frame.copy_rtc_from(clock)?;
         }
         for (cell, &byte) in battery.iter().zip(self.system.cart.sram()) {
             cell.set(byte);

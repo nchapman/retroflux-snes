@@ -294,6 +294,8 @@ impl System {
             let c = &self.dma.channels[channel];
             (c.fixed, c.decrement, c.mode)
         };
+        // The decompressor advances internally; the DMA address stays put.
+        let stream = !reverse && (a_bank == 0x50 || a_address == 0x4800) && self.cart.is_spc7110();
         let source = if fixed
             && !reverse
             && let Target::Rom(index) = self.target(u32::from(a_bank) << 16 | u32::from(a_address))
@@ -303,7 +305,7 @@ impl System {
             None
         };
         let mut decoder = self.cart.start_sdd1_dma(source);
-        let inc: i32 = if fixed && decoder.is_none() {
+        let inc: i32 = if stream || (fixed && decoder.is_none()) {
             0
         } else if decrement {
             -1
@@ -331,7 +333,7 @@ impl System {
             } else {
                 let value = match &mut decoder {
                     Some(stream) => stream.byte(self.cart.rom(), index),
-                    None => self.dma_peek(a_bus),
+                    None => self.dma_peek(if stream { 0x4800 } else { a_bus }),
                 };
                 self.dma_write_ppu(value, b_bus);
             }

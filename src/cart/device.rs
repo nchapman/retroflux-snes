@@ -7,6 +7,7 @@ use super::dsp2::Dsp2;
 use super::dsp4::Dsp4;
 use super::sdd1;
 use super::seta::{St010, St011};
+use super::spc7110::Spc7110;
 use super::srtc::Clock;
 use crate::state::Field;
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
@@ -23,6 +24,7 @@ pub(crate) enum Device {
     St018,
     Clock(Clock),
     Sdd1([u8; 8]),
+    Spc7110(Box<Spc7110>),
     Dsp1(Mapping, Box<Dsp1>),
     Dsp2(Dsp2),
     Dsp4(Box<Dsp4>),
@@ -38,11 +40,27 @@ impl Device {
         self.is_seta_dsp() || matches!(self, Self::St018)
     }
 
-    pub(crate) fn clock(&self) -> Option<&Clock> {
-        if let Self::Clock(clock) = self {
-            Some(clock)
-        } else {
-            None
+    pub(crate) fn rtc(&self) -> Option<&[u8; 20]> {
+        match self {
+            Self::Clock(clock) => Some(&clock.storage),
+            Self::Spc7110(chip) => chip.rtc.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn rtc_mut(&mut self) -> Option<&mut [u8; 20]> {
+        match self {
+            Self::Clock(clock) => Some(&mut clock.storage),
+            Self::Spc7110(chip) => chip.rtc.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn frame(&mut self, pal: bool) {
+        match self {
+            Self::Clock(clock) => clock.frame(pal),
+            Self::Spc7110(chip) => chip.frame(pal),
+            _ => (),
         }
     }
 
@@ -78,6 +96,14 @@ impl Device {
                 0x70..=0x73 if offset >= 0xc000 => return Some(offset & 0x3fff),
                 _ => false,
             },
+            Self::Spc7110(chip) => {
+                if bank == 0x50 {
+                    return Some(0x4800);
+                }
+                bank & 0x40 == 0
+                    && (0x4800..=0x4842).contains(&offset)
+                    && (offset < 0x4840 || chip.rtc.is_some())
+            }
             Self::Dsp1(mapping, _) => mapping.mapped(bank, offset),
             Self::None | Self::Clock(_) => false,
             Self::Dsp2(_) => {
@@ -95,6 +121,7 @@ impl Device {
             Self::Sdd1(regs) => *regs = sdd1::RESET,
             // The front-panel reset does not clear SETA command latches.
             Self::None | Self::Adx(_) | Self::St010(_) | Self::St011(_) | Self::St018 => (),
+            Self::Spc7110(chip) => chip.reset(),
             Self::Dsp1(_, dsp) => **dsp = Dsp1::default(),
             Self::Dsp2(dsp) => *dsp = Dsp2::new(),
             Self::Dsp4(dsp) => **dsp = Dsp4::default(),
@@ -103,7 +130,7 @@ impl Device {
         }
     }
 
-    pub(super) fn read(&mut self, offset: u16, ram: &[u8]) -> u8 {
+    pub(super) fn read(&mut self, offset: u16, ram: &[u8], rom: &[u8], open: u8) -> u8 {
         match self {
             Self::Sdd1(regs) => regs[usize::from(offset & 7)],
             Self::St010(dsp) => dsp.read(offset, ram),
@@ -117,6 +144,7 @@ impl Device {
                     0
                 }
             }
+            Self::Spc7110(chip) => chip.read(offset, &rom[0x10_0000..], open),
             Self::Adx(tail) => tail.get(usize::from(offset)).copied().unwrap_or(0),
             Self::None | Self::Clock(_) => 0xff,
             Self::Dsp1(mapping, dsp) => {
@@ -149,6 +177,10 @@ impl Device {
             Self::St010(dsp) => dsp.write(offset, value, ram),
             Self::St011(dsp) => dsp.write(offset, value, ram),
             Self::St018 => (),
+            Self::Spc7110(chip) => {
+                chip.write(offset, value, &rom[0x10_0000..]);
+                return (0x4831..=0x4833).contains(&offset);
+            }
             Self::Adx(tail) => {
                 if let Some(slot) = tail.get_mut(usize::from(offset)) {
                     *slot = value;
@@ -189,6 +221,7 @@ impl Device {
             Self::St011(_) => St011::SIZE,
             Self::Adx(tail) => tail.len(),
             Self::Clock(_) => Clock::SIZE,
+            Self::Spc7110(_) => Spc7110::SIZE,
             Self::Dsp1(_, _) => Dsp1::SIZE,
             Self::Dsp2(_) => Dsp2::SIZE,
             Self::Dsp4(_) => Dsp4::SIZE,
@@ -204,6 +237,7 @@ impl Device {
             Self::St011(dsp) => dsp.save(out),
             Self::Clock(clock) => clock.save(out),
             Self::Sdd1(regs) => regs.save(out),
+            Self::Spc7110(chip) => chip.save(out),
             Self::Adx(tail) => tail.save(out),
             Self::Dsp1(_, dsp) => dsp.save(out),
             Self::Dsp2(dsp) => dsp.save(out),
@@ -233,6 +267,16 @@ impl Device {
                     return Err(Error::new(
                         input.position(),
                         Kind::Invariant("invalid ST011 packet"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Spc7110(chip) => {
+                chip.load(input)?;
+                if !chip.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid SPC7110 stream"),
                     ));
                 }
                 Ok(())

@@ -61,7 +61,7 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   [`bsx.c`](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/bsx.c#L286-L298).
   This does not implement flash packs, dynamic mapping, PSRAM or streams.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
-  C4, the three DSP-1 mappings, DSP-2, DSP-4, OBC1, S-DD1 and S-RTC. DSP-3 still
+  C4, the three DSP-1 mappings, DSP-2, DSP-4, OBC1, S-DD1, S-RTC and SPC7110. DSP-3 still
   fails at load. These additions are outside the frozen NTSC gameplay set.
   Neutral launch comparisons do not establish playability. In particular,
   OBC1 object RAM does not provide a Super Scope controller.
@@ -101,6 +101,12 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   advances once per 60 emulated NTSC fields (50 PAL), not while powered off.
   This differs from the pin's host seed and horizontal-counter tick site.
   Only the serial cursor, mode and fractional second rewind with a snapshot.
+- **[SPC7110](src/cart/spc7110/mod.rs)** supports HiROM boards with and
+  without the RTC-4513, including streamed text and planar graphics. Math
+  and decompression do not model busy timing. As observed on the pin,
+  `$4830` reads back but does not block SRAM writes. The optional clock
+  follows the same deterministic field clock and save ownership as S-RTC.
+  A neutral launch can stop at a static self-test prompt on both cores.
 
 ## Next steps when accuracy work resumes
 

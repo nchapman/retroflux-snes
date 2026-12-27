@@ -40,6 +40,14 @@ probes exercise ports, arithmetic, reset and snapshot continuation. No
 reference code, data tables or chip firmware ship here. See the
 [known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).
 
+For SPC7110, the port and coding descriptions in Martin Korth’s
+[Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartspc7110datadecompressor3games)
+are the hardware reference. The decoder generates the quantized probability
+widths with integer recurrences and packs planes directly. Consulted the
+pin’s `spc7110.c`, `getset.h`, `ppu.cpp` and `dma.cpp` for observable port,
+mapping and DMA behavior and `controls.cpp` for exhausted serial reads.
+Synthetic streams check all three formats independently of commercial images.
+
 ## Machine boundaries
 
 - **Clock and bus.** The machine owns an integer master clock. The 65C816

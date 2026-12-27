@@ -67,7 +67,7 @@ impl Joypad {
         }
         let index = self.read_index[port];
         if index >= BITS {
-            self.read_index[port] = index.wrapping_add(1);
+            self.read_index[port] = index.saturating_add(1);
             return bits | 1;
         }
         self.read_index[port] = index + 1;
@@ -120,6 +120,20 @@ mod tests {
         }
         assert_eq!(joypad.read(0, 0x8000, 0), 1);
         assert_eq!(joypad.read(0, 0x8000, 0), 1);
+    }
+
+    #[test]
+    fn exhausted_pad_never_rewinds_while_polling() {
+        let mut pad = Joypad::new();
+        for _ in 0..16 {
+            assert_eq!(pad.read(0, 0, 0), 0);
+        }
+        for _ in 0..512 {
+            assert_eq!(pad.read(0, 0, 0), 1);
+        }
+        pad.latch(true);
+        pad.latch(false);
+        assert_eq!(pad.read(0, 0, 0), 0);
     }
 
     #[test]

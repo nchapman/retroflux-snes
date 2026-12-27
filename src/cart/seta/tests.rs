@@ -26,6 +26,15 @@ fn word(s: &System, at: usize) -> u16 {
 }
 
 #[test]
+fn zero_vector_uses_the_horizontal_quadrant() {
+    let mut s = system();
+    command(&mut s, 1, &[0, 0]);
+    assert_eq!([word(&s, 0), word(&s, 2)], [0, 0]);
+    assert_eq!(word(&s, 4), 0x4000);
+    assert_eq!(word(&s, 16), 0xc000);
+}
+
+#[test]
 fn geometry_and_raster_outputs_share_the_save_window() {
     let s = &mut system();
     command(s, 1, &[-80, 80]);
