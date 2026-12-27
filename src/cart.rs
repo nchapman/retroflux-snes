@@ -96,9 +96,21 @@ impl Cartridge {
             let layout = detect_layout(rom);
             (layout, Header::parse(rom, layout))
         };
-        let device = header.device(layout, rom.len())?;
+        let mut device = header.device(layout, rom.len())?;
+        // Format signatures, independent of the internal SNES title. This
+        // is a supplied stand-alone base cassette, not a slot cartridge.
+        let adx = layout == Layout::LoRom
+            && header.chip == 0
+            && rom.len() == 0x4_0000
+            && rom.starts_with(b"BANDAI SFC-ADX")
+            && rom[0x10..].starts_with(b"SFC-ADX BACKUP");
+        if adx {
+            device = Device::Adx(crate::util::boxed_array(crate::system::SRAM_FILL));
+        }
         let size = (rom.len() + 0x1fff) & !0x1fff;
-        let sram_len = if header.sram_size == 0 {
+        let sram_len = if adx {
+            0x8000
+        } else if header.sram_size == 0 {
             0
         } else {
             (1usize << (header.sram_size + 3)) * 128
@@ -112,7 +124,9 @@ impl Cartridge {
             && rom[0x7fda] == 0x33
             && rom[0x7fb2] == b'Z';
         let battery = sram_len != 0
-            && (header.chip == 2 || (!matches!(device, Device::None) && header.chip & 15 == 5));
+            && (adx
+                || header.chip == 2
+                || (!matches!(device, Device::None) && header.chip & 15 == 5));
         let sram_full_half = header.rom_size <= 11 && header.sram_size <= 5;
         // The reference reads a fixed-size ROM buffer: bytes beyond the
         // file are zero up to the calculated size.
@@ -199,6 +213,13 @@ impl Cartridge {
     pub(crate) fn sram_index(&self, address: u32) -> Option<usize> {
         let bank = (address >> 16) as u8;
         let offset = address & 0xffff;
+        if self.is_adx() {
+            return match bank & 0x7f {
+                0x60..=0x63 if offset >= 0x8000 => Some(offset as usize - 0x8000),
+                0x70..=0x73 if (0x8000..0xc000).contains(&offset) => Some(offset as usize - 0x4000),
+                _ => None,
+            };
+        }
         match self.layout {
             Layout::LoRom => {
                 let hi = if self.sram_full_half { 0xffff } else { 0x7fff };
@@ -268,8 +289,12 @@ impl Cartridge {
             | u16::from(self.rom.get(index + 1).copied().unwrap_or(0)) << 8
     }
 
+    pub(crate) fn is_adx(&self) -> bool {
+        matches!(self.device, Device::Adx(_))
+    }
+
     pub(crate) fn has_full_rom_banks(&self) -> bool {
-        !self.slotted
+        !self.slotted && !self.is_adx()
     }
 
     /// ROM position for a bus address in the ROM area. Both layouts of a
@@ -577,6 +602,33 @@ mod tests {
         let cart = Cartridge::load(&rom).unwrap();
         assert_eq!(cart.layout(), Layout::LoRom);
         assert_eq!(cart.rom_index(0x008000), 0);
+    }
+
+    #[test]
+    fn standalone_adx_base_does_not_mirror_its_program_into_empty_slots() {
+        let mut rom = image(0x4_0000);
+        rom[..14].copy_from_slice(b"BANDAI SFC-ADX");
+        rom[0x10..0x1e].copy_from_slice(b"SFC-ADX BACKUP");
+        rom[0x7fd5] = 0x30;
+        rom[0x7ffd] = 0x80;
+        let mut sys = crate::system::System::new(Cartridge::load(&rom).unwrap());
+        assert_eq!(sys.peek(0x988000), b'B');
+        assert_eq!(sys.peek(0x208000), 0);
+        assert_eq!(sys.peek(0xc08000), 0);
+        sys.open_bus = 0x88;
+        assert_eq!(sys.peek(0x400000), 0x88);
+        assert_eq!(sys.peek(0x740000), 0x88);
+        assert_eq!(sys.cart.battery_bytes(), 32768);
+        sys.poke(0x42, 0xe08000);
+        sys.poke(0x83, 0x708000);
+        sys.poke(0x22, 0x70c000);
+        assert_eq!(sys.peek(0x638000), 0x42);
+        assert_eq!(sys.peek(0xe3c000), 0x83);
+        assert_eq!(sys.peek(0xf3c000), 0x22);
+        rom[0x10] = 0;
+        let ordinary = Cartridge::load(&rom).unwrap();
+        assert_eq!(ordinary.battery_bytes(), 0);
+        assert_eq!(ordinary.rom_index(0x208000), 0);
     }
 
     #[test]

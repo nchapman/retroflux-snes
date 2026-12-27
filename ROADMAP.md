@@ -44,6 +44,12 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   and [312-line PAL baseline](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/snes9x.h#L49-L50).
   Before claiming PAL, test field lengths, IRQ/VBlank timing, stereo counts,
   reset and state continuation with original probes and a separate PAL suite.
+- **Standalone Sufami Turbo base.** The SFC-ADX format signatures identify
+  a supplied 256 KiB base cassette with empty slots. Its program only mirrors
+  in the base banks. The two RAM windows overlap, with 32 KiB exported as
+  save RAM and a 16 KiB volatile tail, following the pin's
+  [single-image map](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/memmap.cpp#L2891-L2915).
+  This does not supply a BIOS, attach games or implement combined images.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
   the three DSP-1 mappings, DSP-2, OBC1 and S-RTC. DSP-3 and DSP-4 still
   fail at load. These additions are outside the frozen NTSC gameplay set.

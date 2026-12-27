@@ -19,7 +19,7 @@ const HEADER: usize = MAGIC.len() + 2 + DIGEST + 1;
 const FIXED: usize = HEADER + Cpu::SIZE + System::SIZE + DIGEST;
 // Header parsing caps SRAM at 2^9 KiB. No length in the snapshot controls
 // the layout; the loaded cartridge alone determines the variable suffix.
-const _: () = assert!(FIXED + (512 << 10) + 8192 <= 64 << 20);
+const _: () = assert!(FIXED + (512 << 10) + 16384 <= 64 << 20);
 
 impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
     pub(crate) fn snapshot_size(&self) -> usize {

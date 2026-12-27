@@ -246,3 +246,20 @@ fn rejected_stream_positions_leave_the_live_transfer_untouched() {
         assert!(capture(&core) == before);
     }
 }
+
+#[test]
+fn standalone_adx_snapshot_rewinds_only_the_unexported_ram_tail() {
+    let mut rom = vec![0; 0x4_0000];
+    rom[..14].copy_from_slice(b"BANDAI SFC-ADX");
+    rom[0x10..0x1e].copy_from_slice(b"SFC-ADX BACKUP");
+    rom[0x7fd5] = 0x30;
+    rom[0x7ffd] = 0x80;
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    core.system.write_word(0x4321, 0x70bfff, bus::Wrap::Bank);
+    let state = capture(&core);
+    core.reset();
+    assert_eq!(core.system.read_word(0xf3bfff, bus::Wrap::Bank), 0x4321);
+    core.system.write_word(0x6543, 0xf3bfff, bus::Wrap::Bank);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.read_word(0x70bfff, bus::Wrap::Bank), 0x4343);
+}

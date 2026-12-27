@@ -228,8 +228,8 @@ impl System {
     pub(crate) fn target(&self, address: u32) -> Target {
         let bank = (address >> 16) as u8;
         let offset = (address & 0xffff) as u16;
-        if self.cart.device.mapped(bank, offset) {
-            return Target::Device(offset);
+        if let Some(port) = self.cart.device.port(bank, offset) {
+            return Target::Device(port);
         }
         if bank & 0x40 == 0 {
             match offset {
@@ -246,7 +246,7 @@ impl System {
             }
         } else if matches!(bank, 0x7e | 0x7f) {
             return Target::Wram(address as usize & 0x1ffff);
-        } else if bank & 0x70 == 0x70
+        } else if (bank & 0x70 == 0x70 || self.cart.is_adx())
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
