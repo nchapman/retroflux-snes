@@ -26,8 +26,10 @@ a game title is not a mapper and an unsupported chip is not plain LoROM.
 The experimental cartridge devices use the same Snes9x pin and noncommercial
 [license and contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L47-L102)
 as above. Consulted `memmap.cpp` for board identification and windows,
+`c4emu.c` for C4 command interfaces and workspace layout,
 `dsp.c` for command framing and numerical behavior, `obc1.c` for object
-selection and packed attributes, and `srtc.c`, `cpuexec.cpp` and the libretro
+selection and packed attributes, `sdd1.c`, `ppu.cpp` and `dma.cpp` for S-DD1
+mapping and transfer behavior, and `srtc.c`, `cpuexec.cpp` and the libretro
 adapter for the serial clock and persistence contract. For SA-1, the same
 revision's `sa1.cpp`, `sa1cpu.cpp`, `sa1hw.c` and `cpuops.cpp` describe bus
 windows, DMA, interrupt vectors and interleaved execution. Original cartridge

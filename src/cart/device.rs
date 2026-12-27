@@ -1,8 +1,10 @@
 //! Cartridge ports are byte-wide even on word and DMA transfers. Their
 //! volatile state belongs to the machine, not to the frontend save buffer.
 
+use super::c4::C4;
 use super::dsp1::{Dsp1, Mapping};
 use super::dsp2::Dsp2;
+use super::sdd1;
 use super::srtc::Clock;
 use crate::state::Field;
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
@@ -13,7 +15,9 @@ pub(crate) enum Device {
     // The two 32 KiB ADX slot RAM windows overlap by 16 KiB. Only the
     // first 32 KiB are exported; keep the remaining tail in snapshots.
     Adx(Box<[u8; 16384]>),
+    C4(C4),
     Clock(Clock),
+    Sdd1([u8; 8]),
     Dsp1(Mapping, Box<Dsp1>),
     Dsp2(Dsp2),
     Obc1(Box<[u8; 8192]>),
@@ -42,6 +46,7 @@ impl Device {
 
     pub(crate) fn port(&self, bank: u8, offset: u16) -> Option<u16> {
         let mapped = match self {
+            Self::Sdd1(_) => bank & 0x40 == 0 && (0x4800..=0x4807).contains(&offset),
             Self::Adx(_) => match bank & 0x7f {
                 // Disconnected slot ROM reads zero in the standalone map.
                 0x20..=0x5f => offset >= 0x8000,
@@ -53,7 +58,7 @@ impl Device {
             Self::Dsp2(_) => {
                 bank & 0x60 == 0x20 && matches!(offset, 0x6000..=0x6fff | 0x8000..=0xbfff)
             }
-            Self::Obc1(_) => bank & 0x40 == 0 && (0x6000..=0x7fff).contains(&offset),
+            Self::C4(_) | Self::Obc1(_) => bank & 0x40 == 0 && (0x6000..=0x7fff).contains(&offset),
         };
         mapped.then_some(offset)
     }
@@ -61,15 +66,18 @@ impl Device {
     pub(crate) fn reset(&mut self) {
         match self {
             Self::Clock(clock) => clock.reset(),
+            Self::Sdd1(regs) => *regs = sdd1::RESET,
             Self::None | Self::Adx(_) => (),
             Self::Dsp1(_, dsp) => **dsp = Dsp1::default(),
             Self::Dsp2(dsp) => *dsp = Dsp2::new(),
+            Self::C4(chip) => chip.ram.fill(0),
             Self::Obc1(ram) => ram.fill(0xff),
         }
     }
 
     pub(crate) fn read(&mut self, offset: u16) -> u8 {
         match self {
+            Self::Sdd1(regs) => regs[usize::from(offset & 7)],
             Self::Adx(tail) => tail.get(usize::from(offset)).copied().unwrap_or(0),
             Self::None | Self::Clock(_) => 0xff,
             Self::Dsp1(mapping, dsp) => {
@@ -80,12 +88,18 @@ impl Device {
                 }
             }
             Self::Dsp2(dsp) => dsp.read(),
+            Self::C4(chip) => chip.read(offset),
             Self::Obc1(ram) => ram[object_index(ram, offset)],
         }
     }
 
-    pub(crate) fn write(&mut self, offset: u16, value: u8) {
+    /// Returns true if a program ROM window was remapped.
+    pub(crate) fn write(&mut self, offset: u16, value: u8, rom: &[u8]) -> bool {
         match self {
+            Self::Sdd1(regs) => {
+                regs[usize::from(offset & 7)] = value;
+                return offset >= 0x4804;
+            }
             Self::Adx(tail) => {
                 if let Some(slot) = tail.get_mut(usize::from(offset)) {
                     *slot = value;
@@ -98,6 +112,7 @@ impl Device {
                 }
             }
             Self::Dsp2(dsp) => dsp.write(value),
+            Self::C4(chip) => chip.write(offset, value, rom),
             Self::Obc1(ram) => {
                 let index = object_index(ram, offset);
                 if offset == 0x7ff4 {
@@ -109,15 +124,18 @@ impl Device {
                 ram[usize::from(offset & 0x1fff)] = value;
             }
         }
+        false
     }
 
     pub(crate) fn state_size(&self) -> usize {
         match self {
             Self::None => 0,
+            Self::Sdd1(regs) => regs.len(),
             Self::Adx(tail) => tail.len(),
             Self::Clock(_) => Clock::SIZE,
             Self::Dsp1(_, _) => Dsp1::SIZE,
             Self::Dsp2(_) => Dsp2::SIZE,
+            Self::C4(chip) => chip.ram.len(),
             Self::Obc1(ram) => ram.len(),
         }
     }
@@ -126,9 +144,11 @@ impl Device {
         match self {
             Self::None => Ok(()),
             Self::Clock(clock) => clock.save(out),
+            Self::Sdd1(regs) => regs.save(out),
             Self::Adx(tail) => tail.save(out),
             Self::Dsp1(_, dsp) => dsp.save(out),
             Self::Dsp2(dsp) => dsp.save(out),
+            Self::C4(chip) => chip.ram.save(out),
             Self::Obc1(ram) => ram.save(out),
         }
     }
@@ -136,6 +156,7 @@ impl Device {
     pub(crate) fn load(&mut self, input: &mut Reader<'_>) -> Result<()> {
         match self {
             Self::None => Ok(()),
+            Self::Sdd1(regs) => regs.load(input),
             Self::Clock(clock) => {
                 clock.load(input)?;
                 if !clock.valid() {
@@ -166,6 +187,7 @@ impl Device {
                 }
                 Ok(())
             }
+            Self::C4(chip) => chip.ram.load(input),
             Self::Obc1(ram) => ram.load(input),
             Self::Adx(tail) => tail.load(input),
         }

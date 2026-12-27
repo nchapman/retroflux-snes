@@ -297,3 +297,41 @@ fn standalone_adx_snapshot_rewinds_only_the_unexported_ram_tail() {
     core.unserialize(&state).unwrap();
     assert_eq!(core.system.read_word(0x70bfff, bus::Wrap::Bank), 0x4343);
 }
+
+#[test]
+fn c4_dma_and_math_resume_from_volatile_ports_without_a_save() {
+    let mut rom = vec![0; 0x10000];
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x20, 0xf3, 6, 0]);
+    rom[0x7ffd] = 0x80;
+    rom[0x6000] = 0x5a;
+    rom[0x8001..0x8007].copy_from_slice(&[0xfe, 0xff, 0xff, 7, 0, 0]);
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let sys = &mut core.system;
+    assert_eq!(sys.cart.battery_bytes(), 0);
+    assert!(!sys.cart.has_sram());
+    sys.poke(0x33, 0x006000);
+    assert_eq!(sys.peek(0xbf6000), 0x33);
+    assert_eq!(sys.peek(0x406000), 0x5a);
+    assert_eq!(sys.peek(0xc06000), 0x5a);
+    sys.write_word(0x8001, 0x807f40, bus::Wrap::Bank);
+    sys.poke(1, 0x3f7f42);
+    sys.poke(6, 0xbf7f43);
+    sys.write_word(0x7f80, 0x007f45, bus::Wrap::Bank);
+    sys.poke(0xff, 0x007f5e);
+    assert_eq!(sys.peek(0x807f5e), 0);
+    let state = capture(&core);
+    core.reset();
+    assert_eq!(core.system.peek(0x007f43), 0);
+    assert_eq!(core.system.peek(0x006000), 0);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.peek(0x006000), 0x33);
+    core.system.poke(1, 0x007f47);
+    core.system.poke(0x25, 0x007f4f);
+    assert_eq!(core.system.read_word(0xbf7f80, bus::Wrap::Bank), 0xfff2);
+    assert_eq!(core.system.peek(0x007f82), 0xff);
+    core.system.poke(0x54, 0x007f4f);
+    assert_eq!(core.system.peek(0x3f7f83), 196);
+    assert_eq!(core.system.peek(0x007f88), 0);
+    core.reset();
+    assert_eq!(core.system.peek(0x007f83), 0);
+}

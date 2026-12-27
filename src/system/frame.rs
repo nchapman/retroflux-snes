@@ -14,7 +14,7 @@ impl System {
         self.dma = crate::dma::Dma::new();
         self.joypad = crate::joypad::Joypad::new();
         self.apu.power();
-        self.cart.sram_mut().fill(super::SRAM_FILL);
+        self.cart.initialize_ram();
         self.cart.device.reset();
         if let Some(sa1) = self.sa1.as_mut() {
             **sa1 = crate::sa1::Sa1::default();

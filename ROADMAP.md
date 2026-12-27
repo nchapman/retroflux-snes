@@ -56,16 +56,31 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   Memory contention and timer timing are approximate. Neutral starts are
   tested separately from frozen gameplay; a matching boot is not evidence
   that later cartridge code or character conversion is accurate.
+- **BS-X base cartridge.** The 1 MiB FastROM base board boots with eight
+  4 KiB battery pages at `$10–17:5000–5FFF`, initially zero per the pin’s
+  [`bsx.c`](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/bsx.c#L286-L298).
+  This does not implement flash packs, dynamic mapping, PSRAM or streams.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
-  the three DSP-1 mappings, DSP-2, OBC1 and S-RTC. DSP-3 and DSP-4 still
+  C4, the three DSP-1 mappings, DSP-2, OBC1, S-DD1 and S-RTC. DSP-3 and DSP-4 still
   fail at load. These additions are outside the frozen NTSC gameplay set.
   Neutral launch comparisons do not establish playability. In particular,
   OBC1 object RAM does not provide a Super Scope controller.
+- **[C4](src/cart/c4/mod.rs)** maps an 8 KiB volatile workspace in LoROM
+  banks `$00–3F` and `$80–BF` at `$6000–7FFF`. Reset clears it; snapshots
+  include it and battery saves do not. Cartridge DMA, math, sprite, tile and
+  wireframe commands complete on the trigger write, without a firmware CPU
+  or cycle-accurate busy timing. Transfers stop at the workspace boundary.
 - **[DSP-1](src/cart/dsp1/mod.rs) and [DSP-2](src/cart/dsp2.rs)** run commands,
   not instructions or cycle-accurate busy timing. DSP-1 uses generated
   trigonometric samples, integer geometry and approximate clipping rather
   than a chip ROM. Rounding, extreme inputs and projection can differ.
   The diagnostic data-ROM dump (`$1F` and aliases) fails the step explicitly.
+- **[S-DD1](src/cart/sdd1.rs)** decodes fixed-source ROM DMA one byte at
+  a time. The [pinned DMA behavior](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/dma.cpp#L128-L157)
+  treats any nonzero `$4801` as a one-shot request rather than gating each
+  channel with `$4800`. This is not a claim of cycle-accurate chip timing.
+  Snapshots preserve the registers, including pending requests and ROM page
+  selections. Battery RAM remains a separate frontend save.
 - **[S-RTC](src/cart/srtc.rs)** uses 20 frontend RTC bytes separate from SRAM.
   Its deterministic initial date is 2000-01-01, not host local time. The clock
   advances once per 60 emulated NTSC fields (50 PAL), not while powered off.

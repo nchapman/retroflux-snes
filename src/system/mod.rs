@@ -159,7 +159,7 @@ impl System {
             rom_operands: None,
             cpu_irq_changing: 0,
         };
-        system.cart.sram_mut().fill(SRAM_FILL);
+        system.cart.initialize_ram();
         system
     }
 
@@ -258,6 +258,11 @@ impl System {
                 _ => target,
             };
         }
+        if self.cart.broadcast
+            && let Some(index) = self.cart.sram_index(address)
+        {
+            return Target::Sram(index);
+        }
         if let Some(port) = self.cart.device.port(bank, offset) {
             return Target::Device(port);
         }
@@ -280,7 +285,7 @@ impl System {
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
-        } else if !self.cart.has_full_rom_banks() {
+        } else if !self.cart.has_full_rom_bank(bank) {
             return Target::Open;
         }
         Target::Rom(self.cart.rom_index(address))
@@ -367,7 +372,10 @@ impl System {
     }
 
     fn write_device(&mut self, offset: u16, value: u8) {
-        self.cart.device.write(offset, value);
+        if self.cart.write_device(offset, value) {
+            // A page change can affect the next opcode without a jump.
+            self.cpu_pc_window = self.pc_window(self.cpu_pc_base);
+        }
         // End this step at the instruction boundary on an unsupported
         // diagnostic. Never let the CPU consume invented ROM bytes.
         if self.cart.device.needs_data_rom() {

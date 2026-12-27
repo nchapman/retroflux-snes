@@ -6,6 +6,7 @@ use retroflux_compare::{
     Channel,
     parity::{Frame, Parity, buttons},
 };
+use retroflux_core::SaveRam;
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegion};
 use retroflux_sdk::{Button, Content, CoreError, NativeSession};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
@@ -40,6 +41,7 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     let start = |image: &[u8]| -> Result<_, CoreError> {
         std::fs::write(&content, image)?;
         let native = NativeSession::<Core>::load(Content::Bytes(image))?;
+        let save_size = native.battery().len();
         let dirs = Directories {
             system: dir.path().join("system"),
             save: dir.path().join("save"),
@@ -49,7 +51,9 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
         // deinit clears the export before we reinitialize it on this thread.
         let core = unsafe { LibretroCore::open_reusable(&library) }?;
         Ok(Parity::start(native, |host| {
-            core.start(host, Some(&content), dirs)
+            let mut session = core.start(host, Some(&content), dirs)?;
+            assert_eq!(session.save_ram_size(host)?, save_size);
+            Ok(session)
         })?)
     };
     let mut pair = start(&rom)?;
@@ -102,19 +106,11 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
 
     // The export is process-global: close each session before loading a
     // different board rather than starting parallel tests against one DLL.
-    for (chip, command, expected) in [(3, 0, 0x2000u16), (5, 9, 0x4000)] {
-        let mut probe = common::counter(false);
-        probe[0x7fd6] = chip;
-        probe[0x7ffd] = 0x90;
-        let mut code = Vec::new();
-        for value in [command, 1, 0x40, 0, 0x40] {
-            code.extend([0xa9, value, 0x8f, 0, 0x80, 0x20]); // STA $208000
-        }
-        for offset in 0x10..0x12 {
-            code.extend([0xaf, 0, 0x80, 0x20, 0x85, offset]); // reply to WRAM
-        }
-        code.extend([0x4c, 0, 0x80]);
-        probe[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+    for (probe, expected) in [
+        (dsp_probe(3, 0), 0x2000u16),
+        (dsp_probe(5, 9), 0x4000),
+        (c4_probe(), 0x105),
+    ] {
         let mut pair = start(&probe)?;
         pair.step(Frame::default())?;
         let ram = pair.memory(Channel::System, |s, host| {
@@ -154,5 +150,76 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     assert_eq!(rtc.len(), 20);
     assert_eq!(&rtc[6..13], &[1, 0, 1, 0, 0, 10, 6]);
     pair.close(LibretroSession::close)?;
+
+    check_sdd1(start(&sdd1_probe())?, &save)
+}
+
+fn check_sdd1(mut pair: Parity<Core, LibretroSession>, save: &[u8]) -> Result<(), CoreError> {
+    pair.step(Frame::default())?;
+    let ram = pair.memory(Channel::System, |s, host| {
+        s.read_memory(host, MemoryRegion::SystemRam)
+    })?;
+    assert_eq!(&ram[..3], &[0x4a, 0x6f, 0xeb]);
+    let state = pair.checkpoint()?;
+    pair.reset(LibretroSession::reset)?;
+    pair.restore_battery(save)?;
+    pair.restore(&state)?;
+    assert_eq!(pair.battery()?, save);
+    assert!(pair.checkpoint()? == state);
+    pair.step(Frame::default())?;
+    pair.close(LibretroSession::close)?;
     Ok(())
+}
+
+fn sdd1_probe() -> Vec<u8> {
+    let mut rom = vec![0; 0x20_0000];
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x32, 0x45, 11, 3]);
+    rom[0x7ffd] = 0x80;
+    // Select page one, then decompress three bytes from $C0:0000 to WRAM.
+    let mut code = Vec::new();
+    for (base, bytes) in [
+        (0x4804u16, &[1][..]),
+        (0x4800, &[1, 1]),
+        (0x4300, &[8, 0x80, 0, 0, 0xc0, 3, 0]),
+        (0x420b, &[1]),
+    ] {
+        for (i, &value) in bytes.iter().enumerate() {
+            let [lo, hi] = (base + i as u16).to_le_bytes();
+            code.extend([0xa9, value, 0x8d, lo, hi]);
+        }
+    }
+    code.extend([0x80, 0xfe]);
+    rom[..code.len()].copy_from_slice(&code);
+    rom[0x10_0000..0x10_0008].copy_from_slice(&[3, 92, 165, 238, 55, 128, 201, 18]);
+    rom
+}
+
+fn dsp_probe(chip: u8, command: u8) -> Vec<u8> {
+    let mut probe = common::counter(false);
+    probe[0x7fd6] = chip;
+    probe[0x7ffd] = 0x90;
+    let mut code = Vec::new();
+    for value in [command, 1, 0x40, 0, 0x40] {
+        code.extend([0xa9, value, 0x8f, 0, 0x80, 0x20]); // STA $208000
+    }
+    for offset in 0x10..0x12 {
+        code.extend([0xaf, 0, 0x80, 0x20, 0x85, offset]); // reply to WRAM
+    }
+    code.extend([0x4c, 0, 0x80]);
+    probe[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+    probe
+}
+
+fn c4_probe() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x20, 0xf3, 5, 0]);
+    rom[0x7ffd] = 0x80;
+    let code = [
+        0xa9, 0xfe, 0x8d, 0, 0x60, // write two workspace bytes
+        0xa9, 7, 0x8d, 1, 0x60, 0xa9, 0x40, 0x8d, 0x4f, 0x7f, // checksum
+        0xaf, 0x80, 0x7f, 0xbf, 0x85, 0x10, // copy mirrored result to WRAM
+        0xaf, 0x81, 0x7f, 0xbf, 0x85, 0x11, 0x80, 0xfe,
+    ];
+    rom[..code.len()].copy_from_slice(&code);
+    rom
 }

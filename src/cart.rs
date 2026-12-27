@@ -2,9 +2,11 @@
 //!
 //! Unsupported coprocessors are rejected rather than silently mis-mapped.
 
+mod c4;
 mod device;
 mod dsp1;
 mod dsp2;
+mod sdd1;
 mod srtc;
 
 use device::Device;
@@ -57,6 +59,7 @@ pub(crate) struct Cartridge {
     /// Only ROM + RAM + battery boards persist RAM across loads.
     battery: bool,
     pub(crate) sa1: bool,
+    pub(crate) broadcast: bool,
     /// Mapped RAM, with a one-byte read placeholder for boards without RAM.
     sram: Vec<u8>,
     /// Mask applied to battery RAM addresses.
@@ -100,6 +103,11 @@ impl Cartridge {
         let sa1 = layout == Layout::LoRom
             && header.map_mode == 0x23
             && matches!(header.chip, 0x34 | 0x35);
+        let broadcast = layout == Layout::LoRom
+            && header.map_mode == 0x30
+            && header.chip == 0xe5
+            && rom.len() == 0x10_0000
+            && header.sram_size == 5;
         let mut device = header.device(layout, rom.len())?;
         // Format signatures, independent of the internal SNES title. This
         // is a supplied stand-alone base cassette, not a slot cartridge.
@@ -129,6 +137,7 @@ impl Cartridge {
             && rom[0x7fb2] == b'Z';
         let battery = sram_len != 0
             && (adx
+                || broadcast
                 || (sa1 && header.chip == 0x35)
                 || header.chip == 2
                 || (!matches!(device, Device::None) && header.chip & 15 == 5));
@@ -163,6 +172,7 @@ impl Cartridge {
             }),
             battery,
             sa1,
+            broadcast,
             // Boards without RAM expose a single read-only placeholder byte.
             sram: vec![0; sram_len.max(1)],
             sram_mask: sram_len.saturating_sub(1),
@@ -204,7 +214,16 @@ impl Cartridge {
         &mut self.sram
     }
 
-    /// Whether the cartridge carries battery RAM.
+    pub(crate) fn initialize_ram(&mut self) {
+        let value = if self.broadcast {
+            0
+        } else {
+            crate::system::SRAM_FILL
+        };
+        self.sram.fill(value);
+    }
+
+    /// Whether the cartridge carries save or work RAM.
     pub(crate) fn has_sram(&self) -> bool {
         self.sram_mask != 0
     }
@@ -219,6 +238,18 @@ impl Cartridge {
     pub(crate) fn sram_index(&self, address: u32) -> Option<usize> {
         let bank = (address >> 16) as u8;
         let offset = address & 0xffff;
+        if self.broadcast {
+            return ((0x10..=0x17).contains(&bank) && offset & 0xf000 == 0x5000)
+                .then(|| (usize::from(bank - 0x10) << 12) | (offset as usize & 0xfff));
+        }
+        if matches!(self.device, Device::Sdd1(_)) {
+            let mapped = match bank {
+                0x70..=0x7d => offset < 0x8000,
+                0xa0..=0xbf => (0x6000..0x8000).contains(&offset),
+                _ => false,
+            };
+            return mapped.then(|| ((u32::from(bank) << 15) | offset) as usize);
+        }
         if self.is_adx() {
             return match bank & 0x7f {
                 0x60..=0x63 if offset >= 0x8000 => Some(offset as usize - 0x8000),
@@ -277,6 +308,10 @@ impl Cartridge {
         u16::from(low) | u16::from(high) << 8
     }
 
+    pub(crate) fn write_device(&mut self, offset: u16, value: u8) -> bool {
+        self.device.write(offset, value, &self.rom)
+    }
+
     /// The ROM image.
     pub(crate) fn rom(&self) -> &[u8] {
         &self.rom
@@ -299,8 +334,12 @@ impl Cartridge {
         matches!(self.device, Device::Adx(_))
     }
 
-    pub(crate) fn has_full_rom_banks(&self) -> bool {
-        !self.slotted && !self.is_adx()
+    pub(crate) fn has_full_rom_bank(&self, bank: u8) -> bool {
+        match self.device {
+            Device::Adx(_) => false,
+            Device::Sdd1(_) => matches!(bank, 0x60..=0x7d | 0xc0..=0xff),
+            _ => !self.slotted,
+        }
     }
 
     /// ROM position for a bus address in the ROM area. Both layouts of a
@@ -311,11 +350,36 @@ impl Cartridge {
     #[inline]
     pub(crate) fn rom_index(&self, address: u32) -> usize {
         let bank = (address >> 16) as u8;
+        if let Device::Sdd1(regs) = &self.device
+            && matches!(bank, 0x60..=0x7d | 0xc0..=0xff)
+        {
+            // $60-$7D expose a fixed linear ROM window; $C0-$FF use four
+            // independently selected 1 MiB pages instead of LoROM halves.
+            let base = if bank >= 0xc0 {
+                let page = regs[4 + usize::from((bank >> 4) & 3)] & 7;
+                (usize::from(page) << 20) | (usize::from(bank & 15) << 16)
+            } else {
+                usize::from(bank - 0x60) << 16
+            };
+            return mirror(self.size, base) + usize::from(address as u16);
+        }
         let mask = match self.layout {
             Layout::LoRom => 0x7fff,
             Layout::HiRom => 0xffff,
         };
         self.rom_banks[usize::from(bank)] as usize + (address & mask) as usize
+    }
+
+    /// The pin consumes $4801 on general DMA, even when the channel does
+    /// not use a fixed ROM source. $4800 is a separate persistent latch.
+    pub(crate) fn start_sdd1_dma(&mut self, source: Option<usize>) -> Option<sdd1::Decoder> {
+        let Device::Sdd1(regs) = &mut self.device else {
+            return None;
+        };
+        if std::mem::take(&mut regs[1]) == 0 {
+            return None;
+        }
+        Some(sdd1::Decoder::new(&self.rom, source?))
     }
 
     /// Read a byte from ROM. `offset` is the unmapped linear image position,
@@ -556,9 +620,11 @@ impl Header {
             0x3423 | 0x3523 if layout == Layout::LoRom => return Ok(Device::None),
             0x3423 | 0x3523 => "SA-1",
             0x1320 | 0x1420 | 0x1520 | 0x1a20 => "SuperFX",
+            0x4332 | 0x4532 if layout == Layout::LoRom => return Ok(Device::Sdd1(sdd1::RESET)),
             0x4332 | 0x4532 => "S-DD1",
             0xf530 => "ST018",
             0xf630 => "ST010/ST011",
+            0xf320 if layout == Layout::LoRom => return Ok(Device::C4(c4::C4::new())),
             0xf320 => "C4",
             0xe320 | 0x3220 | 0x3020 | 0x2020 | 0x3530 => "DSP",
             0x2820 | 0x2a20 => "DSP",
@@ -609,6 +675,27 @@ mod tests {
         let cart = Cartridge::load(&rom).unwrap();
         assert_eq!(cart.layout(), Layout::LoRom);
         assert_eq!(cart.rom_index(0x008000), 0);
+    }
+
+    #[test]
+    fn broadcast_base_cartridge_maps_eight_battery_pages_below_rom() {
+        let mut rom = image(0x10_0000);
+        rom[0x7fb0..0x7fd5].fill(b' ');
+        rom[0x7fd5..0x7fd9].copy_from_slice(&[0x30, 0xe5, 10, 5]);
+        rom[0x7ffd] = 0x80;
+        let mut sys = crate::System::new(Cartridge::load(&rom).unwrap());
+        assert_eq!(sys.cart.battery_bytes(), 0x8000);
+        for page in 0..8 {
+            let address = 0x105000 + (page << 16);
+            assert_eq!(sys.peek(address), 0);
+            sys.poke(0x80 + page as u8, address);
+            assert_eq!(sys.cart.sram()[page as usize * 4096], 0x80 + page as u8);
+        }
+        // Ordinary LoROM RAM aliases must not overwrite the base cassette.
+        sys.poke(0xff, 0x700000);
+        sys.soft_reset();
+        assert_eq!(sys.peek(0x105000), 0x80);
+        assert_eq!(sys.peek(0x175000), 0x87);
     }
 
     #[test]
@@ -668,9 +755,9 @@ mod tests {
         rom[0x7fd5..=0x7fd7].copy_from_slice(&[0x32, 0x43, 13]);
         rom[0x7ffd] = 0x80;
         rom[0x40_ffd5] = 0x35;
-        assert!(
-            matches!(Cartridge::load(&rom), Err(CartError::UnsupportedBoard(name)) if name == "S-DD1")
-        );
+        let cart = Cartridge::load(&rom).unwrap();
+        assert_eq!(cart.layout(), Layout::LoRom);
+        assert!(matches!(cart.device, Device::Sdd1(_)));
     }
 
     #[test]
