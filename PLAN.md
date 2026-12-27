@@ -61,8 +61,11 @@ a game title is not a mapper and an unsupported chip is not plain LoROM.
 
 The [SPC700 boot service](src/apu/boot.rs) handles uploads without bundled
 firmware. While enabled, the reset vector points to `$FFC0`; execution there
-restarts the service. Other entry points and data reads see RAM, not a firmware
-overlay. Old v1 snapshots cannot safely resume boot execution and are rejected.
+restarts the service. Warm entry at `$FFC2` uses X as the stack top and
+clear limit for ordinary low-page RAM (`$01`–`$EF`). `$FFC9` announces readiness
+without clearing RAM or changing the stack. Other entry points and non-vector
+data reads see RAM, not a firmware overlay. Old v1 snapshots cannot safely
+resume boot execution and are rejected.
 
 ## Snapshot boundary
 
