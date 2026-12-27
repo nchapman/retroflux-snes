@@ -10,6 +10,20 @@ use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegio
 use retroflux_sdk::{Button, Content, CoreError, NativeSession};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
+fn sa1_message() -> Vec<u8> {
+    // Release the SA-1 at $8100 and poll its message in the S-CPU loop.
+    let mut probe = common::counter(false);
+    probe[0x7fd5..0x7fd9].copy_from_slice(&[0x23, 0x35, 5, 3]);
+    probe[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let host = [
+        0x9c, 3, 0x22, 0xa9, 0x81, 0x8d, 4, 0x22, 0x9c, 0, 0x22, 0xad, 0, 0x23, 0x85, 0x10, 0x80,
+        0xf9,
+    ];
+    probe[..host.len()].copy_from_slice(&host);
+    probe[0x100..0x106].copy_from_slice(&[0xa9, 0x0b, 0x8d, 9, 0x22, 0xcb]);
+    probe
+}
+
 #[test]
 #[ignore = "requires cargo build --locked --workspace; run by mise run check"]
 fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(), CoreError> {
@@ -114,6 +128,20 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
         pair.step(Frame::default())?;
         pair.close(LibretroSession::close)?;
     }
+    let probe = sa1_message();
+    let mut pair = start(&probe)?;
+    pair.step(Frame::default())?;
+    let ram = pair.memory(Channel::System, |s, host| {
+        s.read_memory(host, MemoryRegion::SystemRam)
+    })?;
+    assert_eq!(ram[0x10] & 15, 11);
+    let state = pair.checkpoint()?;
+    pair.reset(LibretroSession::reset)?;
+    pair.restore(&state)?;
+    assert!(pair.checkpoint()? == state);
+    pair.step(Frame::default())?;
+    pair.close(LibretroSession::close)?;
+
     let mut clock = vec![0; 0x50_0000];
     clock[0x40_8000..0x40_8002].copy_from_slice(&[0x80, 0xfe]);
     clock[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);

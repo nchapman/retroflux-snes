@@ -135,6 +135,40 @@ fn enhanced(mode: u8, chip: u8) -> Core {
 }
 
 #[test]
+fn sa1_snapshot_can_resume_after_a_long_reset_hold() {
+    let mut core = enhanced(0x23, 0x35);
+    // A held processor advances just one internal cycle per host instruction.
+    // Keep it in reset as the host crosses many scanline boundaries.
+    for _ in 0..100 {
+        core.system.run_frame(&mut core.cpu);
+    }
+    let state = capture(&core);
+    core.unserialize(&state).unwrap();
+    assert_eq!(capture(&core), state);
+}
+
+#[test]
+fn sa1_restores_shared_ram_and_pending_reset_without_rewinding_battery() {
+    for (chip, battery) in [(0x34, false), (0x35, true)] {
+        let mut core = enhanced(0x23, chip);
+        assert_eq!(core.system.cart.battery_bytes() != 0, battery);
+        core.system.poke(0x81, 0x2204);
+        core.system.poke(0, 0x2200);
+        core.system.cart.sram_mut()[0] = 12;
+        core.system.sa1.as_mut().unwrap().board.iram[10] = 72;
+        let state = capture(&core);
+        core.reset();
+        core.system.cart.sram_mut()[0] = 42;
+        core.unserialize(&state).unwrap();
+        let board = &core.system.sa1.as_ref().unwrap().board;
+        assert_eq!(board.regs[4], 0x81);
+        assert!(board.reset_pending);
+        assert_eq!(core.system.peek(0x300a), 72);
+        assert_eq!(core.system.cart.sram()[0], if battery { 42 } else { 12 });
+    }
+}
+
+#[test]
 fn dsp2_resumes_both_halves_of_a_transfer_without_rewinding_saves() {
     let mut core = enhanced(0x20, 5);
     let sys = &mut core.system;

@@ -3,6 +3,7 @@
 pub(crate) mod addr;
 pub(crate) mod ops;
 pub(crate) mod ops_implied;
+mod sa1;
 pub(crate) mod table;
 
 #[cfg(test)]
@@ -289,11 +290,20 @@ impl Cpu {
     /// boundary is honoured, so its stack pushes belong to the ending frame.
     #[inline]
     pub(crate) fn run(&mut self, sys: &mut System, budget: u64) {
+        if sys.sa1.is_some() {
+            self.run_board::<true>(sys, budget);
+        } else {
+            self.run_board::<false>(sys, budget);
+        }
+    }
+
+    fn run_board<const SA1: bool>(&mut self, sys: &mut System, budget: u64) {
         let start = sys.clock.absolute;
         // STP permits no further interrupt entry before reset. WAI, in
         // contrast, still polls at every (possibly batched) boundary.
         while !self.halted {
             if sys.clock.irq_line
+                || (SA1 && sys.cartridge_irq())
                 || sys.clock.cycles >= sys.clock.next_irq_timer
                 || sys.clock.nmi_pending
                 || sys.cpu_irq_changing != 0
@@ -326,7 +336,8 @@ impl Cpu {
             // The high byte of the prefetch is two bytes ahead. Only
             // inspect a potential index update if that's ADC immediate.
             #[cfg(not(feature = "trace"))]
-            if matches!(sys.rom_operands, Some(0x6900..=0x69ff))
+            if !SA1
+                && matches!(sys.rom_operands, Some(0x6900..=0x69ff))
                 && self.try_index_add(
                     sys,
                     opcode,
@@ -350,6 +361,12 @@ impl Cpu {
                 opcode,
             );
             table::execute(self, sys, opcode);
+            // As in Snes9x af870e0 cpuexec.cpp, interleave the two cores
+            // at individual S-CPU instruction boundaries, even during WAI.
+            if SA1 {
+                sa1::run(sys);
+                continue;
+            }
             #[cfg(feature = "profile")]
             if opcode & 0x1f == 0x10 && (1..=126).contains(&pc.wrapping_sub(self.pc)) {
                 self.profile_backedge(sys, pc);
@@ -577,7 +594,7 @@ impl Cpu {
             sys.update_irq_positions(false);
             sys.clock.irq_line = true;
         }
-        if sys.clock.irq_line {
+        if sys.clock.irq_line || sys.cartridge_irq() {
             self.wake(sys);
             // Sample the old I bit, but stack the value after CLI/SEI.
             if self.p & IRQ_DISABLE == 0 {

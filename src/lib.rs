@@ -20,6 +20,7 @@ mod ppu;
 pub mod profile;
 #[cfg(feature = "registers")]
 pub mod registers;
+mod sa1;
 mod state;
 mod system;
 mod trace;

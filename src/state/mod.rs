@@ -10,7 +10,7 @@ mod tests;
 pub(crate) use codec::{Field, record, tags};
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
 
-use crate::{Cpu, Machine, System, bus, io::Io, system::PcWindow};
+use crate::{Cpu, Machine, System, bus, io::Io, sa1::Sa1, system::PcWindow};
 
 const MAGIC: &[u8; 8] = b"RFLXSNES";
 const VERSION: u16 = 2;
@@ -23,7 +23,14 @@ const _: () = assert!(FIXED + (512 << 10) + 16384 <= 64 << 20);
 
 impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
     pub(crate) fn snapshot_size(&self) -> usize {
-        FIXED + self.system.cart.volatile_bytes() + self.system.cart.device.state_size()
+        FIXED
+            + self.system.cart.volatile_bytes()
+            + self.system.cart.device.state_size()
+            + if self.system.sa1.is_some() {
+                Sa1::SIZE
+            } else {
+                0
+            }
     }
 
     pub(crate) fn save_snapshot(&self, bytes: &mut [u8]) -> Result<()> {
@@ -39,6 +46,9 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         let cart = &self.system.cart;
         out.bytes(&cart.sram()[..cart.volatile_bytes()])?;
         cart.device.save(&mut out)?;
+        if let Some(chip) = &self.system.sa1 {
+            chip.save(&mut out)?;
+        }
         out.finish()?;
         checksum.copy_from_slice(blake3::hash(payload).as_bytes());
         Ok(())
@@ -76,6 +86,25 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         let len = cart.volatile_bytes();
         system.cart.sram_mut()[..len].copy_from_slice(input.bytes(len)?);
         system.cart.device.load(&mut input)?;
+        if let Some(chip) = &mut system.sa1 {
+            chip.load(&mut input)?;
+            require(
+                chip.last_clock <= system.clock.absolute
+                    && system.clock.absolute - chip.last_clock <= 1 << 22
+                    // Holding reset can accumulate a deficit across many frames.
+                    && chip.cycles <= 1 << 26
+                    && u64::from(chip.cycles.saturating_neg().max(0) as u32)
+                        <= chip.last_clock.saturating_mul(3)
+                    && chip.pc_base >> 16 == u32::from(chip.cpu.pb)
+                    && matches!(chip.mem_speed, 6 | 12)
+                    && chip.irq_changing <= 7
+                    && chip.board.stream_cycles == 0
+                    && (!chip.cpu.e || chip.cpu.m() && chip.cpu.ix())
+                    && !matches!(chip.window, Some(PcWindow::Wram(_))),
+                input.position(),
+                "invalid SA-1 context",
+            )?;
+        }
         input.finish()?;
         require(!cpu.e || cpu.m() && cpu.ix(), HEADER, "invalid CPU status")?;
         system.validate_snapshot(cpu.pb)?;
@@ -129,7 +158,7 @@ record!(System {
     clock, open_bus, wram, fill, fast_rom, ppu, io, dma, joypad, apu,
     cpu_mem_speed, cpu_pc_base, cpu_pc_window, cpu_irq_changing,
 } skip {
-    cart, in_dma, in_event, in_hdma, in_wram_dma, dma_reverse, slow_fetch, rom_operands,
+    cart, sa1, secondary, in_dma, in_event, in_hdma, in_wram_dma, dma_reverse, slow_fetch, rom_operands,
 });
 
 impl System {

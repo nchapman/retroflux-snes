@@ -50,6 +50,12 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   save RAM and a 16 KiB volatile tail, following the pin's
   [single-image map](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/memmap.cpp#L2891-L2915).
   This does not supply a BIOS, attach games or implement combined images.
+- **[SA-1](src/sa1.rs)** shares the 65C816 decoder and runs between
+  S-CPU instructions. It has independent interrupt, memory and timer state.
+  The mapper supports standard LoROM SA-1 headers, not BS-X combinations.
+  Memory contention and timer timing are approximate. Neutral starts are
+  tested separately from frozen gameplay; a matching boot is not evidence
+  that later cartridge code or character conversion is accurate.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
   the three DSP-1 mappings, DSP-2, OBC1 and S-RTC. DSP-3 and DSP-4 still
   fail at load. These additions are outside the frozen NTSC gameplay set.

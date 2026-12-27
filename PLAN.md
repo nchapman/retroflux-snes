@@ -28,7 +28,9 @@ The experimental cartridge devices use the same Snes9x pin and noncommercial
 as above. Consulted `memmap.cpp` for board identification and windows,
 `dsp.c` for command framing and numerical behavior, `obc1.c` for object
 selection and packed attributes, and `srtc.c`, `cpuexec.cpp` and the libretro
-adapter for the serial clock and persistence contract. Original cartridge
+adapter for the serial clock and persistence contract. For SA-1, the same
+revision's `sa1.cpp`, `sa1cpu.cpp`, `sa1hw.c` and `cpuops.cpp` describe bus
+windows, DMA, interrupt vectors and interleaved execution. Original cartridge
 probes exercise ports, arithmetic, reset and snapshot continuation. No
 reference code, data tables or chip firmware ship here. See the
 [known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).

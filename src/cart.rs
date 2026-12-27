@@ -56,6 +56,7 @@ pub(crate) struct Cartridge {
     rom_banks: [u32; 256],
     /// Only ROM + RAM + battery boards persist RAM across loads.
     battery: bool,
+    pub(crate) sa1: bool,
     /// Mapped RAM, with a one-byte read placeholder for boards without RAM.
     sram: Vec<u8>,
     /// Mask applied to battery RAM addresses.
@@ -96,6 +97,9 @@ impl Cartridge {
             let layout = detect_layout(rom);
             (layout, Header::parse(rom, layout))
         };
+        let sa1 = layout == Layout::LoRom
+            && header.map_mode == 0x23
+            && matches!(header.chip, 0x34 | 0x35);
         let mut device = header.device(layout, rom.len())?;
         // Format signatures, independent of the internal SNES title. This
         // is a supplied stand-alone base cassette, not a slot cartridge.
@@ -125,6 +129,7 @@ impl Cartridge {
             && rom[0x7fb2] == b'Z';
         let battery = sram_len != 0
             && (adx
+                || (sa1 && header.chip == 0x35)
                 || header.chip == 2
                 || (!matches!(device, Device::None) && header.chip & 15 == 5));
         let sram_full_half = header.rom_size <= 11 && header.sram_size <= 5;
@@ -157,6 +162,7 @@ impl Cartridge {
                 base as u32
             }),
             battery,
+            sa1,
             // Boards without RAM expose a single read-only placeholder byte.
             sram: vec![0; sram_len.max(1)],
             sram_mask: sram_len.saturating_sub(1),
@@ -547,6 +553,7 @@ impl Header {
             0x5535 => "S-RTC",
             0xf53a | 0xf93a => "SPC7110",
             0x2530 => "OBC1",
+            0x3423 | 0x3523 if layout == Layout::LoRom => return Ok(Device::None),
             0x3423 | 0x3523 => "SA-1",
             0x1320 | 0x1420 | 0x1520 | 0x1a20 => "SuperFX",
             0x4332 | 0x4532 => "S-DD1",
@@ -755,17 +762,40 @@ mod tests {
     }
 
     #[test]
+    fn sa1_released_at_programmed_vector_can_answer_the_main_cpu() {
+        let mut rom = image(0x10_0000);
+        rom[0x7fb0..0x7fd5].fill(b' ');
+        rom[0x7fd5..0x7fd9].copy_from_slice(&[0x23, 0x35, 10, 5]);
+        rom[0x7fdc..0x7fe0].copy_from_slice(&[0, 0, 0xff, 0xff]);
+        rom[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+        rom[..2].copy_from_slice(&[0x80, 0xfe]); // BRA $
+        // LDA #$0b; STA $2209; WAI
+        rom[0x100..0x106].copy_from_slice(&[0xa9, 0x0b, 0x8d, 0x09, 0x22, 0xcb]);
+        let cart = Cartridge::load(&rom).unwrap();
+        assert_eq!(cart.battery_bytes(), 32768);
+        let mut sys = crate::System::new(cart);
+        let mut cpu = crate::Cpu::new();
+        cpu.power_on(&mut sys);
+        sys.poke(0, 0x2203);
+        sys.poke(0x81, 0x2204);
+        assert_eq!(sys.peek(0x2300) & 15, 0);
+        sys.poke(0, 0x2200);
+        cpu.run(&mut sys, 512);
+        assert_eq!(sys.peek(0x2300) & 15, 11);
+    }
+
+    #[test]
     fn coprocessor_images_are_named_when_refused() {
         let mut rom = image(0x3_0000);
         rom[0x7fb0..0x7fd5].fill(b' ');
-        rom[0x7fd5] = 0x23;
-        rom[0x7fd6] = 0x34;
+        rom[0x7fd5] = 0x20;
+        rom[0x7fd6] = 0x13;
         rom[0x7fd7] = 0x0a;
         rom[0x7fdc..0x7fe0].copy_from_slice(&[0x00, 0x00, 0xff, 0xff]);
         rom[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0x80]);
         match Cartridge::load(&rom) {
-            Err(err) => assert_eq!(err.to_string(), "unsupported cartridge board: SA-1"),
-            Ok(_) => panic!("SA-1 image accepted"),
+            Err(err) => assert_eq!(err.to_string(), "unsupported cartridge board: SuperFX"),
+            Ok(_) => panic!("SuperFX image accepted"),
         }
     }
 
