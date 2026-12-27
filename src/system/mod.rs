@@ -134,7 +134,7 @@ impl System {
     pub(crate) fn new(cart: Cartridge) -> Self {
         let pal = cart.pal();
         let mut system = Self {
-            clock: Clock::new(),
+            clock: Clock::new(pal),
             open_bus: 0,
             wram: boxed_array(WRAM_FILL),
             fill: boxed_array(0),
@@ -285,7 +285,8 @@ impl System {
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
-        } else if !self.cart.rom_connected(bank, offset) {
+        } else if !self.cart.rom_connected(bank, offset) || (self.cart.is_gsu() && bank & 0x20 != 0)
+        {
             return Target::Open;
         }
         self.cart
@@ -394,7 +395,7 @@ impl System {
             // the CPU offset to anchor the window (negative for low LoROM).
             Target::Rom(index) => Some(PcWindow::Rom(index as i64 - i64::from(address as u16))),
             Target::Sram(index) => {
-                if self.cart.sram_mask() & 0x0fff == 0x0fff {
+                if !self.cart.direct_ram() {
                     return None;
                 }
                 let base = (index & self.cart.sram_mask()) as i64 - i64::from(address as u16);

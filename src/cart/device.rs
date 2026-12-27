@@ -5,6 +5,7 @@ use super::c4::C4;
 use super::dsp1::{Dsp1, Mapping};
 use super::dsp2::Dsp2;
 use super::dsp4::Dsp4;
+use super::gsu::Gsu;
 use super::sdd1;
 use super::seta::{St010, St011};
 use super::spc7110::Spc7110;
@@ -23,6 +24,7 @@ pub(crate) enum Device {
     St011(St011),
     St018,
     Clock(Clock),
+    Gsu(Box<Gsu>),
     Sdd1([u8; 8]),
     Spc7110(Box<Spc7110>),
     Dsp1(Mapping, Box<Dsp1>),
@@ -32,6 +34,10 @@ pub(crate) enum Device {
 }
 
 impl Device {
+    pub(crate) fn irq(&self) -> bool {
+        matches!(self, Self::Gsu(gsu) if gsu.irq())
+    }
+
     pub(super) fn is_seta_dsp(&self) -> bool {
         matches!(self, Self::St010(_) | Self::St011(_))
     }
@@ -78,6 +84,7 @@ impl Device {
 
     pub(crate) fn port(&self, bank: u8, offset: u16) -> Option<u16> {
         let mapped = match self {
+            Self::Gsu(_) => bank & 0x40 == 0 && (0x3000..=0x32ff).contains(&offset),
             Self::Sdd1(_) => bank & 0x40 == 0 && (0x4800..=0x4807).contains(&offset),
             Self::St010(_) | Self::St011(_) => match bank {
                 // The two DSP windows do not mirror at $E0-$EF. Use bit
@@ -122,6 +129,7 @@ impl Device {
             // The front-panel reset does not clear SETA command latches.
             Self::None | Self::Adx(_) | Self::St010(_) | Self::St011(_) | Self::St018 => (),
             Self::Spc7110(chip) => chip.reset(),
+            Self::Gsu(gsu) => **gsu = Gsu::default(),
             Self::Dsp1(_, dsp) => **dsp = Dsp1::default(),
             Self::Dsp2(dsp) => *dsp = Dsp2::new(),
             Self::Dsp4(dsp) => **dsp = Dsp4::default(),
@@ -132,6 +140,7 @@ impl Device {
 
     pub(super) fn read(&mut self, offset: u16, ram: &[u8], rom: &[u8], open: u8) -> u8 {
         match self {
+            Self::Gsu(gsu) => gsu.read(offset),
             Self::Sdd1(regs) => regs[usize::from(offset & 7)],
             Self::St010(dsp) => dsp.read(offset, ram),
             Self::St011(dsp) => dsp.read(offset, ram),
@@ -170,6 +179,7 @@ impl Device {
     /// Returns true if a program ROM window was remapped.
     pub(crate) fn write(&mut self, offset: u16, value: u8, rom: &[u8], ram: &mut [u8]) -> bool {
         match self {
+            Self::Gsu(gsu) => gsu.write(offset, value, rom, ram),
             Self::Sdd1(regs) => {
                 regs[usize::from(offset & 7)] = value;
                 return offset >= 0x4804;
@@ -219,6 +229,7 @@ impl Device {
             Self::None | Self::St018 => 0,
             Self::St010(_) => St010::SIZE,
             Self::St011(_) => St011::SIZE,
+            Self::Gsu(_) => Gsu::SIZE,
             Self::Adx(tail) => tail.len(),
             Self::Clock(_) => Clock::SIZE,
             Self::Spc7110(_) => Spc7110::SIZE,
@@ -236,6 +247,7 @@ impl Device {
             Self::St010(dsp) => dsp.save(out),
             Self::St011(dsp) => dsp.save(out),
             Self::Clock(clock) => clock.save(out),
+            Self::Gsu(gsu) => gsu.save(out),
             Self::Sdd1(regs) => regs.save(out),
             Self::Spc7110(chip) => chip.save(out),
             Self::Adx(tail) => tail.save(out),
@@ -277,6 +289,16 @@ impl Device {
                     return Err(Error::new(
                         input.position(),
                         Kind::Invariant("invalid SPC7110 stream"),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Gsu(gsu) => {
+                gsu.load(input)?;
+                if !gsu.valid() {
+                    return Err(Error::new(
+                        input.position(),
+                        Kind::Invariant("invalid GSU register"),
                     ));
                 }
                 Ok(())

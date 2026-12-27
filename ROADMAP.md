@@ -35,15 +35,21 @@ Snes9x contributors’ [libretro Snes9x 1.63, af870e0](https://github.com/libret
 Its [noncommercial license](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE)
 is separate. Observe behavior only; do not import code, tables or firmware.
 
-- **PAL is not supported.** Region detection, advertised frame rate and APU
-  ratios are region-aware. But [clock validation](src/clock.rs) and
-  [field rollover](src/system/events.rs) still assume 262 lines (263 on long
-  interlaced fields) and apply the NTSC short line. Compare the reference’s
+- **PAL remains outside acceptance.** [Clock validation](src/clock.rs) and
+  [field rollover](src/system/events.rs) use 312 lines (313 on long interlaced
+  fields), retaining the pin’s short line on odd non-interlaced fields.
+  Older PAL snapshots with an NTSC field length are rejected. Compare the reference’s
   [region choice](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/memmap.cpp#L2368-L2380),
   [counter selection](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/memmap.cpp#L2452)
   and [312-line PAL baseline](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/snes9x.h#L49-L50).
   Before claiming PAL, test field lengths, IRQ/VBlank timing, stereo counts,
   reset and state continuation with original probes and a separate PAL suite.
+- **[Super FX](src/cart/gsu/mod.rs)** runs GSU code from ROM or shared RAM on
+  standard LoROM boards up to 2 MiB. The instruction pipeline, cache, bank
+  registers and planar pixel operations use the pin’s default weighted
+  scanline budget. Cache fills, pixel writes and bus contention are not
+  cycle-accurate. No title-specific timing adjustments are applied. Neutral
+  launches do not validate later gameplay or special peripherals.
 - **Standalone Sufami Turbo base.** The SFC-ADX format signatures identify
   a supplied 256 KiB base cassette with empty slots. Its program only mirrors
   in the base banks. The two RAM windows overlap, with 32 KiB exported as

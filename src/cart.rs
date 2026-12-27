@@ -7,6 +7,7 @@ mod device;
 mod dsp1;
 mod dsp2;
 mod dsp4;
+mod gsu;
 mod sdd1;
 mod seta;
 mod spc7110;
@@ -59,8 +60,8 @@ pub(crate) struct Cartridge {
     layout: Layout,
     /// Mirrored ROM block base for each CPU bank.
     rom_banks: [u32; 256],
-    /// Only ROM + RAM + battery boards persist RAM across loads.
-    battery: bool,
+    /// Host-owned prefix of the board RAM.
+    battery: usize,
     pub(crate) sa1: bool,
     pub(crate) broadcast: bool,
     /// Mapped RAM, with a one-byte read placeholder for boards without RAM.
@@ -124,7 +125,10 @@ impl Cartridge {
             device = Device::Adx(crate::util::boxed_array(crate::system::SRAM_FILL));
         }
         let size = (rom.len() + 0x1fff) & !0x1fff;
-        let sram_len = if device.is_seta() {
+        let gsu = matches!(device, Device::Gsu(_));
+        let sram_len = if gsu {
+            0x20000
+        } else if device.is_seta() {
             4096
         } else if adx {
             0x8000
@@ -141,14 +145,27 @@ impl Cartridge {
             && header.chip == 2
             && rom[0x7fda] == 0x33
             && rom[0x7fb2] == b'Z';
-        let battery = sram_len != 0
-            && (device.is_seta()
-                || adx
-                || broadcast
-                || (sa1 && header.chip == 0x35)
-                || matches!(device, Device::Spc7110(_))
-                || header.chip == 2
-                || (!matches!(device, Device::None) && header.chip & 15 == 5));
+        let battery = if gsu {
+            // The expansion RAM exponent describes the backed portion,
+            // not the two 64 KiB work banks. Older headers imply 32 KiB.
+            let exponent = if header.maker == 0x33 { rom[0x7fbd] } else { 5 };
+            if header.chip >= 0x15 && (1..=7).contains(&exponent) {
+                1024 << exponent
+            } else {
+                0
+            }
+        } else if device.is_seta()
+            || broadcast
+            || (sa1 && header.chip == 0x35)
+            || matches!(device, Device::Spc7110(_))
+            || adx
+            || header.chip == 2
+            || (!matches!(device, Device::None) && header.chip & 15 == 5)
+        {
+            sram_len
+        } else {
+            0
+        };
         let sram_full_half = header.rom_size <= 11 && (device.is_seta() || header.sram_size <= 5);
         // The reference reads a fixed-size ROM buffer: bytes beyond the
         // file are zero up to the calculated size.
@@ -213,14 +230,14 @@ impl Cartridge {
     }
 
     pub(crate) fn battery_bytes(&self) -> usize {
-        if self.battery { self.sram.len() } else { 0 }
+        self.battery
     }
 
     /// Only volatile board RAM is part of a machine snapshot. The no-RAM
     /// placeholder is constant and the host owns the battery region.
     pub(crate) fn volatile_bytes(&self) -> usize {
-        if self.has_sram() && !self.battery {
-            self.sram.len()
+        if self.has_sram() {
+            self.sram.len() - self.battery
         } else {
             0
         }
@@ -245,11 +262,24 @@ impl Cartridge {
         self.sram_mask
     }
 
+    /// Super FX RAM uses direct bank windows rather than the normal
+    /// LoROM SRAM address transform. CPU fetch and HDMA share this path.
+    pub(crate) fn direct_ram(&self) -> bool {
+        self.is_gsu() || self.sram_mask & 0x0fff != 0x0fff
+    }
+
     /// Unmasked battery RAM offset for a bus address, or `None` when the
     /// address is not mapped to battery RAM.
     pub(crate) fn sram_index(&self, address: u32) -> Option<usize> {
         let bank = (address >> 16) as u8;
         let offset = address & 0xffff;
+        if self.is_gsu() {
+            return match bank & 0x7f {
+                0..=0x3f if (0x6000..0x8000).contains(&offset) => Some((offset - 0x6000) as usize),
+                0x70 | 0x71 => Some(address as usize & 0x1ffff),
+                _ => None,
+            };
+        }
         if self.broadcast {
             return ((0x10..=0x17).contains(&bank) && offset & 0xf000 == 0x5000)
                 .then(|| (usize::from(bank - 0x10) << 12) | (offset as usize & 0xfff));
@@ -346,6 +376,16 @@ impl Cartridge {
             | u16::from(self.rom.get(index + 1).copied().unwrap_or(0)) << 8
     }
 
+    pub(crate) fn is_gsu(&self) -> bool {
+        matches!(self.device, Device::Gsu(_))
+    }
+
+    pub(crate) fn end_scanline(&mut self) {
+        if let Device::Gsu(gsu) = &mut self.device {
+            gsu.end_scanline(&self.rom, &mut self.sram);
+        }
+    }
+
     pub(crate) fn is_spc7110(&self) -> bool {
         matches!(self.device, Device::Spc7110(_))
     }
@@ -381,6 +421,9 @@ impl Cartridge {
     #[inline]
     pub(crate) fn rom_index(&self, address: u32) -> usize {
         let bank = (address >> 16) as u8;
+        if self.is_gsu() && bank & 0x40 != 0 {
+            return mirror(self.size, address as usize & 0x1fffff);
+        }
         if let Device::Sdd1(regs) = &self.device
             && matches!(bank, 0x60..=0x7d | 0xc0..=0xff)
         {
@@ -661,7 +704,12 @@ impl Header {
             0x2530 => "OBC1",
             0x3423 | 0x3523 if layout == Layout::LoRom => return Ok(Device::None),
             0x3423 | 0x3523 => "SA-1",
-            0x1320 | 0x1420 | 0x1520 | 0x1a20 => "SuperFX",
+            0x1320 | 0x1420 | 0x1520 | 0x1a20 | 0x1330 | 0x1430 | 0x1530 | 0x1a30 => {
+                if layout == Layout::LoRom && size <= 0x200000 {
+                    return Ok(Device::Gsu(Box::default()));
+                }
+                "SuperFX"
+            }
             0x4332 | 0x4532 if layout == Layout::LoRom => return Ok(Device::Sdd1(sdd1::RESET)),
             0x4332 | 0x4532 => "S-DD1",
             0xf530 if layout == Layout::LoRom => return Ok(Device::St018),
@@ -937,8 +985,8 @@ mod tests {
     }
 
     #[test]
-    fn coprocessor_images_are_named_when_refused() {
-        let mut rom = image(0x3_0000);
+    fn oversized_superfx_images_are_named_when_refused() {
+        let mut rom = image(0x30_0000);
         rom[0x7fb0..0x7fd5].fill(b' ');
         rom[0x7fd5] = 0x20;
         rom[0x7fd6] = 0x13;

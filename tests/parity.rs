@@ -125,6 +125,7 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
         pair.step(Frame::default())?;
         pair.close(LibretroSession::close)?;
     }
+    check_gsu(start(&gsu_counter())?)?;
     let probe = sa1_message();
     let mut pair = start(&probe)?;
     pair.step(Frame::default())?;
@@ -265,6 +266,50 @@ fn spc7110(
     assert!(pair.checkpoint()? == state);
     pair.step(Frame::default())?;
     assert_eq!(pair.battery()?, newer);
+    pair.close(LibretroSession::close)?;
+
+    Ok(())
+}
+
+fn gsu_counter() -> Vec<u8> {
+    let mut rom = vec![0; 0x8000];
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x20, 0x15, 5, 0]);
+    rom[0x7ffc..].copy_from_slice(&[0, 0x80, 0, 0x81]);
+    let program = [
+        0xa9, 0x18, 0x8d, 0x3a, 0x30, // grant ROM and RAM
+        0xa9, 0x82, 0x8d, 0x1f, 0x30, // start at $8200
+        0x58, 0xcb, // CLI; WAI
+        0xad, 0, 0x60, 0x85, 0x11, // read result through the small RAM window
+        0x80, 0xfe,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    rom[0x100..0x106].copy_from_slice(&[0xad, 0x31, 0x30, 0x85, 0x10, 0x40]);
+    rom[0x200..0x400].fill(1); // NOPs span the end of the first GSU slice
+    rom[0x400..0x404].copy_from_slice(&[0x41, 0xd0, 0x31, 0]); // LDW (R1); INC R0; STW (R1); STOP
+    rom
+}
+
+fn check_gsu(mut pair: Parity<Core, LibretroSession>) -> Result<(), CoreError> {
+    // Wait for a GSU interrupt after a multi-line RAM update. The IRQ
+    // handler acknowledges SFR before returning to the waiting main CPU.
+
+    let mut save = vec![0; 0x8000];
+    save[0] = 41;
+    pair.restore_battery(&save)?;
+    pair.step(Frame::default())?;
+    save[0] += 1;
+    assert_eq!(pair.battery()?, save);
+    let ram = pair.memory(Channel::System, |s, host| {
+        s.read_memory(host, MemoryRegion::SystemRam)
+    })?;
+    assert_eq!(&ram[0x10..0x12], &[0x80, 42]);
+    let state = pair.checkpoint()?;
+    pair.reset(LibretroSession::reset)?;
+    pair.step(Frame::default())?;
+    save[0] += 1;
+    pair.restore(&state)?;
+    assert_eq!(pair.battery()?, save);
+    assert!(pair.checkpoint()? == state);
     pair.close(LibretroSession::close)?;
 
     Ok(())

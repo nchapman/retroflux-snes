@@ -20,8 +20,10 @@ pub(crate) const WRAM_REFRESH: i32 = 538;
 pub(crate) const WRAM_REFRESH_ALT: i32 = 534;
 /// Master clocks the CPU is stalled by the WRAM refresh.
 pub(crate) const WRAM_REFRESH_CYCLES: i32 = 40;
-/// Scanlines per frame.
-pub(crate) const V_MAX: u32 = 262;
+/// Base field length, before the extra line on long interlaced fields.
+pub(crate) const fn field_lines(pal: bool) -> u32 {
+    if pal { 312 } else { 262 }
+}
 /// First visible scanline.
 pub(crate) const FIRST_VISIBLE_LINE: u32 = 1;
 /// H-count the CPU starts with after reset (just after the reset vector jump).
@@ -100,9 +102,9 @@ pub(crate) struct Clock {
     pub event: Event,
     /// H-count at which [`Clock::event`] fires.
     pub next_event: i32,
-    /// Current scanline (0..V_MAX-1).
+    /// Current scanline (0..v_max).
     pub v: u32,
-    /// Scanlines in the current frame: V_MAX, or one more for the long
+    /// Scanlines in the current frame: the region baseline, or one more for the long
     /// interlaced field.
     pub v_max: u32,
     /// Length of the current scanline.
@@ -147,7 +149,8 @@ crate::state::record!(Clock {
 });
 
 impl Clock {
-    pub(crate) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self, pal: bool) -> bool {
+        let lines = field_lines(pal);
         // A windowed STP fetch can leave one access due. Timers may be
         // overdue while DMA or an interrupt entry finishes.
         // Allow even a full eight-channel transfer (8 x 64 KiB x 8 clocks)
@@ -161,7 +164,7 @@ impl Clock {
             Event::HdmaStart => HBLANK_START,
             Event::HMax => HDMA_START,
         };
-        (V_MAX..=V_MAX + 1).contains(&self.v_max)
+        (lines..=lines + 1).contains(&self.v_max)
             && self.v < self.v_max
             && matches!(self.h_max, H_MAX | H_MAX_SHORT)
             && (self.h_max == H_MAX || self.v == 240)
@@ -172,20 +175,20 @@ impl Clock {
             && (-MAX_OVERDUE..=NO_NMI).contains(&self.nmi_trigger_pos)
             && (-MAX_OVERDUE..=NO_IRQ).contains(&self.next_irq_timer)
             && self.absolute <= i64::MAX as u64
-            && (u64::from(self.frame) * u64::from(V_MAX) + u64::from(self.v)) * H_MAX_SHORT as u64
+            && (u64::from(self.frame) * u64::from(lines) + u64::from(self.v)) * H_MAX_SHORT as u64
                 + self.cycles as u64
                 <= self.absolute
     }
 
     /// Power-on state.
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(pal: bool) -> Self {
         Self {
             cycles: RESET_CYCLES,
             absolute: u64::try_from(RESET_CYCLES).unwrap_or(0),
             event: Event::Render,
             next_event: RENDER_START,
             v: 0,
-            v_max: V_MAX,
+            v_max: field_lines(pal),
             h_max: H_MAX,
             wram_refresh_pos: WRAM_REFRESH,
             nmi_trigger_pos: NO_NMI,
@@ -215,7 +218,7 @@ mod tests {
 
     #[test]
     fn events_follow_scanline_order() {
-        let mut clock = Clock::new();
+        let mut clock = Clock::new(false);
         let mut seen = Vec::new();
         for _ in 0..7 {
             seen.push((clock.event, clock.next_event));

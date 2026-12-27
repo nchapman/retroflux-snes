@@ -479,7 +479,7 @@ impl System {
         }
         match self.target(address) {
             Target::Wram(_) | Target::Rom(_) => true,
-            Target::Sram(_) => self.cart.sram_mask() & 0x0fff != 0x0fff,
+            Target::Sram(_) => self.cart.direct_ram(),
             _ => false,
         }
     }

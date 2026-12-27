@@ -44,7 +44,8 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         self.cpu.save(&mut out)?;
         self.system.save(&mut out)?;
         let cart = &self.system.cart;
-        out.bytes(&cart.sram()[..cart.volatile_bytes()])?;
+        let start = cart.battery_bytes();
+        out.bytes(&cart.sram()[start..start + cart.volatile_bytes()])?;
         cart.device.save(&mut out)?;
         if let Some(chip) = &self.system.sa1 {
             chip.save(&mut out)?;
@@ -84,7 +85,8 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
         let mut system = System::new(cart.clone());
         system.load(&mut input)?;
         let len = cart.volatile_bytes();
-        system.cart.sram_mut()[..len].copy_from_slice(input.bytes(len)?);
+        let start = cart.battery_bytes();
+        system.cart.sram_mut()[start..start + len].copy_from_slice(input.bytes(len)?);
         system.cart.device.load(&mut input)?;
         if let Some(chip) = &mut system.sa1 {
             chip.load(&mut input)?;
@@ -112,8 +114,8 @@ impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
 
         // Keep the current battery mirror, too. The very next frame imports
         // the authoritative SDK bytes before the first CPU bus transaction.
-        if cart.battery_bytes() != 0 {
-            system.cart.sram_mut().copy_from_slice(cart.sram());
+        if start != 0 {
+            system.cart.sram_mut()[..start].copy_from_slice(&cart.sram()[..start]);
         }
         self.cpu = cpu;
         self.system = system;
@@ -174,7 +176,11 @@ impl System {
 
     fn validate_snapshot(&self, bank: u8) -> Result<()> {
         const OFFSET: usize = HEADER + Cpu::SIZE;
-        require(self.clock.valid(), OFFSET, "invalid scheduler")?;
+        require(
+            self.ppu.pal == self.cart.pal() && self.clock.valid(self.cart.pal()),
+            OFFSET,
+            "invalid scheduler",
+        )?;
         require(
             matches!(self.fast_rom, bus::FAST | bus::SLOW)
                 && matches!(self.cpu_mem_speed, bus::FAST | bus::SLOW | bus::TWO)

@@ -107,7 +107,7 @@ fn running_v2_state_matches_original_wire_image() {
 #[test]
 fn scheduler_tags_and_dsp_fields_keep_their_wire_widths() {
     use crate::clock::{Clock, Event};
-    let mut clock = Clock::new();
+    let mut clock = Clock::new(false);
     clock.cycles = -2;
     clock.absolute = 0x0807_0605_0403_0201;
     clock.event = Event::HdmaInit;
@@ -483,4 +483,102 @@ fn seta_rejects_busy_latch_or_impossible_packet_length_atomically() {
         assert!(core.unserialize(&bad).is_err());
         assert!(capture(&core) == before);
     }
+}
+
+#[test]
+fn gsu_runs_from_rom_and_restores_only_volatile_ram() {
+    let mut rom = vec![0; 0x10000];
+    rom[0x7fd5] = 0x20;
+    rom[0x7fd6] = 0x15;
+    rom[0x7ffd] = 0x80;
+    // IWT R0,#$1234; IBT R2,#3; STW (R2); STOP
+    rom[..7].copy_from_slice(&[0xf0, 0x34, 0x12, 0xa2, 3, 0x32, 0]);
+    let mut live = Core::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(live.system.cart.battery_bytes(), 0x8000);
+    live.system.poke(0x18, 0x303a);
+    live.system.poke(0x80, 0x80301f);
+    assert_eq!(live.system.peek(0x6003), 0x34);
+    assert_eq!(live.system.peek(0xf00002), 0x12);
+    live.system.poke(0xaa, 0x710004);
+    let bytes = capture(&live);
+    live.system.poke(0xbb, 0x700003);
+    live.system.poke(0xcc, 0x710004);
+    live.system.peek(0x3031);
+    live.unserialize(&bytes).unwrap();
+    assert_eq!(live.system.peek(0x700003), 0xbb);
+    assert_eq!(live.system.peek(0xf10004), 0xaa);
+    assert_eq!(live.system.peek(0x3031) & 0x80, 0x80);
+    assert_eq!(live.system.peek(0x3031) & 0x80, 0);
+}
+
+#[test]
+fn pal_fields_give_the_gsu_and_apu_all_312_scanlines() {
+    let mut rom = vec![0; 0x8000];
+    rom[..2].copy_from_slice(&[0x80, 0xfe]);
+    rom[0x7fd5..0x7fda].copy_from_slice(&[0x20, 0x14, 5, 0, 2]);
+    rom[0x7ffd] = 0x80;
+    // Count four-instruction loops: IWT R13,#$8103; INC R2; NOP; JMP R13; NOP.
+    rom[0x100..0x107].copy_from_slice(&[0xfd, 3, 0x81, 0xd2, 1, 0x9d, 1]);
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    core.system.poke(0x18, 0x303a);
+    core.system.poke(0x81, 0x301f);
+    assert_eq!(core.system.clock.v_max, 312);
+    core.system.run_frame(&mut core.cpu);
+    core.system.drain_audio(|_| ());
+    // The pinned automatic-region mode has 476 two-clock dispatches
+    // per line in either region, including the initial pipeline fill.
+    assert_eq!(core.system.read_word(0x3004, bus::Wrap::Bank), 26775);
+    let start = core.system.clock.absolute;
+    core.system.run_frame(&mut core.cpu);
+    core.system.drain_audio(|_| ());
+    assert!((312 * 1364 - 32..312 * 1364 + 32).contains(&(core.system.clock.absolute - start)));
+    let state = capture(&core);
+    core.reset();
+    assert_eq!(core.system.clock.v_max, 312);
+    core.unserialize(&state).unwrap();
+    assert_eq!(core.system.clock.v_max, 312);
+    core.system.clock.v_max = 262;
+    let bad = capture(&core);
+    assert!(core.unserialize(&bad).is_err());
+}
+
+#[test]
+fn gsu_snapshot_preserves_a_prefetched_instruction_and_line_budget() {
+    let mut core = enhanced(0x20, 0x14);
+    let sys = &mut core.system;
+    assert_eq!(sys.cart.battery_bytes(), 0);
+    sys.cart.sram_mut()[0x10000..0x101d9].fill(1);
+    // Pause after TO R3; ALT2 with ADD #7 in the pipeline.
+    sys.cart.sram_mut()[0x101d9..0x101dd].copy_from_slice(&[0x13, 0x3e, 0x57, 0]);
+    sys.poke(0x71, 0x3034);
+    sys.poke(8, 0x303a);
+    sys.poke(0x80, 0x3037); // mask STOP interrupt
+    sys.poke(0, 0x301f);
+    assert_eq!(sys.peek(0x3030) & 0x20, 0x20);
+    let checkpoint = capture(&core);
+    let finish = |core: &mut Core| {
+        let sys = &mut core.system;
+        // Changing the RAM byte must not affect an instruction already fetched.
+        sys.poke(0, 0x7101db);
+        sys.cart.end_scanline();
+        assert_eq!(sys.peek(0x3030) & 0x20, 0x20);
+        sys.cart.end_scanline();
+        assert_eq!(sys.peek(0x3030) & 0x20, 0);
+        assert_eq!(sys.peek(0x3006), 7);
+        assert!(!sys.cart.device.irq());
+        capture(core)
+    };
+    let completed = finish(&mut core);
+    core.reset();
+    assert_eq!(core.system.peek(0x3006), 0);
+    core.unserialize(&checkpoint).unwrap();
+    assert!(finish(&mut core) == completed);
+    let mut bad = checkpoint;
+    let size = bad.len();
+    let (body, digest) = bad.split_at_mut(size - DIGEST);
+    let source = FIXED - DIGEST + core.system.cart.volatile_bytes() + 32 + 2 + 0x300;
+    body[source] = 16;
+    digest.copy_from_slice(blake3::hash(body).as_bytes());
+    assert!(core.unserialize(&bad).is_err());
+    assert!(capture(&core) == completed);
 }

@@ -304,6 +304,7 @@ impl Cpu {
         while !self.halted {
             if sys.clock.irq_line
                 || (SA1 && sys.cartridge_irq())
+                || sys.cart.device.irq()
                 || sys.clock.cycles >= sys.clock.next_irq_timer
                 || sys.clock.nmi_pending
                 || sys.cpu_irq_changing != 0
@@ -453,7 +454,7 @@ impl Cpu {
         if clock.frame_end
             // WAI wakes even on a masked IRQ. Otherwise a stable masked
             // line has no effect until a deadline or a status change.
-            || (clock.irq_line && (self.waiting_for_interrupt || self.p & IRQ_DISABLE == 0))
+            || ((clock.irq_line || sys.cart.device.irq()) && (self.waiting_for_interrupt || self.p & IRQ_DISABLE == 0))
             || sys.cpu_irq_changing != 0
             || sys.dma_active()
         {
@@ -594,7 +595,7 @@ impl Cpu {
             sys.update_irq_positions(false);
             sys.clock.irq_line = true;
         }
-        if sys.clock.irq_line || sys.cartridge_irq() {
+        if sys.clock.irq_line || sys.cartridge_irq() || sys.cart.device.irq() {
             self.wake(sys);
             // Sample the old I bit, but stack the value after CLI/SEI.
             if self.p & IRQ_DISABLE == 0 {

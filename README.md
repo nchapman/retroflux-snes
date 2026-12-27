@@ -24,7 +24,7 @@ retroflux run --core ./retroflux_snes_libretro.dylib game.sfc
 
 Use plain LoROM or HiROM cartridges and up to two standard controllers.
 Development builds also have [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
-for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC and SPC7110. DSP-1 math is approximate.
+for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC, SETA, SPC7110 and Super FX. DSP-1 math is approximate.
 Its diagnostic ROM dump stops with an error; no chip firmware is bundled.
 PAL, multitaps and special controllers remain outside the supported scope.
 The core also advertises `.swc`, `.fig`, `.bs` and `.st`, but a filename

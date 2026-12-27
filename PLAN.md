@@ -48,6 +48,13 @@ pin’s `spc7110.c`, `getset.h`, `ppu.cpp` and `dma.cpp` for observable port,
 mapping and DMA behavior and `controls.cpp` for exhausted serial reads.
 Synthetic streams check all three formats independently of commercial images.
 
+For Super FX, see the same revision’s [contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L109-L117),
+`fxinst.h` and `fxemu.c` for register and timing observations. An original
+instruction-counting loop distinguishes the automatic region setting from
+forced PAL: it gets the same dispatch budget per line as NTSC, but more
+lines per field. The CPU and GSU share cartridge RAM; snapshots exclude
+only the host-backed prefix, not the remaining work or pixel storage.
+
 ## Machine boundaries
 
 - **Clock and bus.** The machine owns an integer master clock. The 65C816
