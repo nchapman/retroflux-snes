@@ -14,8 +14,12 @@ impl System {
         self.dma = crate::dma::Dma::new();
         self.joypad = crate::joypad::Joypad::new();
         self.apu.power();
-        self.cart.sram_mut().fill(super::SRAM_FILL);
-        self.clock = crate::clock::Clock::new();
+        self.cart.clear_sram();
+        self.cart.device.reset();
+        if let Some(sa1) = self.sa1.as_mut() {
+            **sa1 = crate::sa1::Sa1::default();
+        }
+        self.clock = crate::clock::Clock::new(self.ppu.pal);
         self.open_bus = 0;
         self.in_dma = false;
         self.in_event = false;
@@ -53,7 +57,11 @@ impl System {
         self.dma = crate::dma::Dma::new();
         self.joypad = crate::joypad::Joypad::new();
         self.apu.reset();
-        self.clock = crate::clock::Clock::new();
+        self.cart.device.reset();
+        if let Some(sa1) = self.sa1.as_mut() {
+            **sa1 = crate::sa1::Sa1::default();
+        }
+        self.clock = crate::clock::Clock::new(self.ppu.pal);
         self.fill.fill(0);
         self.fill[0x4201] = 0xff;
         self.fill[0x4213] = 0xff;

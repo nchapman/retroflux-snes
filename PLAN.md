@@ -17,9 +17,43 @@ Use hardware documentation and original tiny programs for implementation.
 
 Set `snes9x_overscan=auto` so geometry changes remain observable. Keep the
 remaining effective options pinned in the lock. Don't force 60 Hz, a fixed
-pixel width or an audio batch size. Defer PAL, enhancement chips, MSU-1,
+pixel width or an audio batch size. Defer PAL, further enhancement chips, MSU-1,
 multitaps and special controllers. Identify unsupported boards explicitly;
 a game title is not a mapper and an unsupported chip is not plain LoROM.
+
+### Cartridge observations outside acceptance
+
+The experimental cartridge devices use the same Snes9x pin and noncommercial
+[license and contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L47-L102)
+as above. Consulted `memmap.cpp` for board identification and windows,
+`c4emu.c` for C4 command interfaces and workspace layout,
+`dsp.c` for command framing and numerical behavior, `obc1.c` for object
+selection and packed attributes, `sdd1.c`, `ppu.cpp` and `dma.cpp` for S-DD1
+mapping and transfer behavior, and `srtc.c`, `cpuexec.cpp` and the libretro
+adapter for the serial clock and persistence contract. For SA-1, the same
+revision's `sa1.cpp`, `sa1cpu.cpp`, `sa1hw.c` and `cpuops.cpp` describe bus
+windows, DMA, interrupt vectors and interleaved execution. For SETA, observed
+`memmap.cpp`, `seta.c` and the adapter for board selection, port behavior
+and exported save size. ST010 uses generated integer trigonometry and a
+reciprocal-depth projection, not reference data. Original cartridge
+probes exercise ports, arithmetic, reset and snapshot continuation. No
+reference code, data tables or chip firmware ship here. See the
+[known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).
+
+For SPC7110, the port and coding descriptions in Martin Korth’s
+[Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartspc7110datadecompressor3games)
+are the hardware reference. The decoder generates the quantized probability
+widths with integer recurrences and packs planes directly. Consulted the
+pin’s `spc7110.c`, `getset.h`, `ppu.cpp` and `dma.cpp` for observable port,
+mapping and DMA behavior and `controls.cpp` for exhausted serial reads.
+Synthetic streams check all three formats independently of commercial images.
+
+For Super FX, see the same revision’s [contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L109-L117),
+`fxinst.h` and `fxemu.c` for register and timing observations. An original
+instruction-counting loop distinguishes the automatic region setting from
+forced PAL: it gets the same dispatch budget per line as NTSC, but more
+lines per field. The CPU and GSU share cartridge RAM; snapshots exclude
+only the host-backed prefix, not the remaining work or pixel storage.
 
 ## Machine boundaries
 
@@ -57,14 +91,24 @@ a game title is not a mapper and an unsupported chip is not plain LoROM.
   content before mutating the machine. Compare resumed output, not opaque
   Snes9x snapshot bytes.
 
+## Sound processor startup
+
+The [SPC700 boot service](src/apu/boot.rs) handles uploads without bundled
+firmware. While enabled, the reset vector points to `$FFC0`; execution there
+restarts the service. Warm entry at `$FFC2` uses X as the stack top and
+clear limit for ordinary low-page RAM (`$01`–`$EF`). `$FFC9` announces readiness
+without clearing RAM or changing the stack. Other entry points and non-vector
+data reads see RAM, not a firmware overlay. Old v1 snapshots cannot safely
+resume boot execution and are rejected.
+
 ## Snapshot boundary
 
 [Version 2](src/state/mod.rs) is a fixed-width little-endian record using
 `retroflux-state` cursors. It binds the input image by BLAKE3 before header
 stripping or padding, checks the live direction option, and ends with a BLAKE3
 checksum for corruption detection, not authentication. The loaded board alone
-determines the volatile SRAM suffix. Neither ROM nor the SDK's persistent save
-region is a snapshot field. Decode and validate a separate candidate, rebuild
+determines the volatile SRAM and cartridge-device suffix. ROM, persistent
+SRAM and the SDK RTC region are not snapshot fields. Decode and validate a separate candidate, rebuild
 derived render tables, then install the CPU and system together.
 
 The host can capture at power-on, after reset or between completed steps, not

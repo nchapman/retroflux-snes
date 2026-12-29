@@ -87,6 +87,7 @@ impl System {
     fn end_scanline(&mut self) {
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Lines, 1);
+        self.cart.end_scanline();
         self.apu.end_scanline(self.clock.cycles);
         #[cfg(feature = "trace")]
         println!(
@@ -108,11 +109,8 @@ impl System {
         self.clock.v += 1;
         if self.clock.v >= self.clock.v_max {
             self.clock.v = 0;
-            self.clock.v_max = if self.interlaced() && self.odd_frame() {
-                clock::V_MAX + 1
-            } else {
-                clock::V_MAX
-            };
+            self.clock.v_max =
+                clock::field_lines(self.ppu.pal) + u32::from(self.interlaced() && self.odd_frame());
             self.fill[0x213f] ^= 0x80;
             self.ppu.interlace_field = self.fill[0x213f] & 0x80 != 0;
             self.ppu.range_time_over = 0;
@@ -148,6 +146,7 @@ impl System {
     /// Frame boundary: flush pending lines, retire HDMA and raise the
     /// vertical blank NMI.
     fn end_frame(&mut self) {
+        self.cart.device.frame(self.ppu.pal);
         self.ppu.end_frame(self.screen_height());
         self.clock.frame_end = true;
         self.dma.hdma_channels = 0;

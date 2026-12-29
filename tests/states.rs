@@ -197,3 +197,23 @@ fn vblank_interrupt_wakes_the_restored_waiting_cpu() {
     host.run_frames(3).unwrap();
     assert!(host.capture_state().unwrap() == after);
 }
+
+#[test]
+fn host_clock_restore_survives_snapshot_and_ticks_on_the_resumed_prescaler() {
+    let mut rom = vec![0; 0x50_0000];
+    rom[0x40_8000..0x40_8002].copy_from_slice(&[0x80, 0xfe]);
+    rom[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
+    rom[0x40_fffd] = 0x80;
+    let mut host = TestHost::<Core>::load_counting(Content::Bytes(&rom)).unwrap();
+    host.run_frames(59).unwrap();
+    let state = host.capture_state().unwrap();
+    host.run_frames(2).unwrap();
+    let mut rtc = host.rtc().unwrap();
+    assert_eq!(rtc[0], 1);
+    rtc[0] = 7;
+    host.restore_rtc(&rtc).unwrap();
+    host.restore_state(&state).unwrap();
+    host.run_frames(1).unwrap();
+    rtc[0] = 8;
+    assert_eq!(host.rtc().unwrap(), rtc);
+}

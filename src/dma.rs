@@ -294,7 +294,18 @@ impl System {
             let c = &self.dma.channels[channel];
             (c.fixed, c.decrement, c.mode)
         };
-        let inc: i32 = if fixed {
+        // The decompressor advances internally; the DMA address stays put.
+        let stream = !reverse && (a_bank == 0x50 || a_address == 0x4800) && self.cart.is_spc7110();
+        let source = if fixed
+            && !reverse
+            && let Target::Rom(index) = self.target(u32::from(a_bank) << 16 | u32::from(a_address))
+        {
+            Some(index)
+        } else {
+            None
+        };
+        let mut decoder = self.cart.start_sdd1_dma(source);
+        let inc: i32 = if stream || (fixed && decoder.is_none()) {
             0
         } else if decrement {
             -1
@@ -313,14 +324,17 @@ impl System {
         );
         for (index, _) in (0..count).enumerate() {
             let offset = offsets[index % offsets.len()];
-            self.in_wram_dma = uses_wram(a_bank, address);
+            self.in_wram_dma = decoder.is_none() && uses_wram(a_bank, address);
             let a_bus = u32::from(a_bank) << 16 | u32::from(address);
             let b_bus = 0x2100 + u16::from(b_address) + u16::from(offset);
             if reverse {
                 let value = self.dma_read_ppu(b_bus);
                 self.dma_poke(value, a_bus);
             } else {
-                let value = self.dma_peek(a_bus);
+                let value = match &mut decoder {
+                    Some(stream) => stream.byte(self.cart.rom(), index),
+                    None => self.dma_peek(if stream { 0x4800 } else { a_bus }),
+                };
                 self.dma_write_ppu(value, b_bus);
             }
             self.in_wram_dma = false;
@@ -465,7 +479,7 @@ impl System {
         }
         match self.target(address) {
             Target::Wram(_) | Target::Rom(_) => true,
-            Target::Sram(_) => self.cart.sram_mask() & 0x0fff != 0x0fff,
+            Target::Sram(_) => self.cart.direct_ram(),
             _ => false,
         }
     }

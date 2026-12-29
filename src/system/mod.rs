@@ -55,6 +55,10 @@ pub(crate) enum Target {
     Ppu(u16),
     /// CPU register (`$4000-$5FFF`).
     Io(u16),
+    /// Byte-wide cartridge device.
+    Device(u16),
+    /// SA-1 register, shared IRAM or banked BW-RAM.
+    Sa1(u32),
     /// Nothing drives the bus.
     Open,
 }
@@ -71,6 +75,8 @@ pub(crate) struct System {
     pub fill: Box<[u8; FILL_SIZE]>,
     /// Cartridge ROM and battery RAM.
     pub cart: Cartridge,
+    pub sa1: Option<Box<crate::sa1::Sa1>>,
+    pub secondary: bool,
     /// Access time of fast ROM banks (6 or 8 clocks).
     pub fast_rom: i32,
     /// Video processor registers and frame buffer.
@@ -128,10 +134,12 @@ impl System {
     pub(crate) fn new(cart: Cartridge) -> Self {
         let pal = cart.pal();
         let mut system = Self {
-            clock: Clock::new(),
+            clock: Clock::new(pal),
             open_bus: 0,
             wram: boxed_array(WRAM_FILL),
             fill: boxed_array(0),
+            sa1: cart.sa1.then(Box::default),
+            secondary: false,
             cart,
             fast_rom: bus::SLOW,
             ppu: Ppu::new(pal),
@@ -151,13 +159,24 @@ impl System {
             rom_operands: None,
             cpu_irq_changing: 0,
         };
-        system.cart.sram_mut().fill(SRAM_FILL);
+        system.cart.clear_sram();
         system
     }
 
     /// Access time for one byte at `address`.
     pub(crate) fn speed(&self, address: u32) -> i32 {
+        if self.secondary {
+            return if address & 0xc0_0000 == 0x40_0000 || address & 0x40_e000 == 0x6000 {
+                12
+            } else {
+                6
+            };
+        }
         bus::speed(address, self.fast_rom)
+    }
+
+    pub(crate) fn cartridge_irq(&self) -> bool {
+        self.sa1.as_ref().is_some_and(|sa| sa.board.irq)
     }
 
     /// True while a DMA or HDMA transfer owns the bus.
@@ -218,7 +237,12 @@ impl System {
         if self.in_dma {
             return;
         }
-        self.tick(self.speed(address) * count);
+        let speed = if self.secondary && matches!(self.target(address), Target::Rom(_)) {
+            self.cpu_mem_speed
+        } else {
+            self.speed(address)
+        };
+        self.tick(speed * count);
     }
 
     /// Decode a 24-bit address.
@@ -226,6 +250,22 @@ impl System {
     pub(crate) fn target(&self, address: u32) -> Target {
         let bank = (address >> 16) as u8;
         let offset = (address & 0xffff) as u16;
+        if let Some(chip) = &self.sa1
+            && let Some(target) = chip.board.target(address, self.secondary)
+        {
+            return match target {
+                Target::Rom(index) => Target::Rom(chip.board.rom_index(address, index, &self.cart)),
+                _ => target,
+            };
+        }
+        if self.cart.broadcast
+            && let Some(index) = self.cart.sram_index(address)
+        {
+            return Target::Sram(index);
+        }
+        if let Some(port) = self.cart.device.port(bank, offset) {
+            return Target::Device(port);
+        }
         if bank & 0x40 == 0 {
             match offset {
                 0x0000..=0x1fff => return Target::Wram(usize::from(offset)),
@@ -241,12 +281,17 @@ impl System {
             }
         } else if matches!(bank, 0x7e | 0x7f) {
             return Target::Wram(address as usize & 0x1ffff);
-        } else if bank & 0x70 == 0x70
+        } else if (bank & 0x70 == 0x70 || self.cart.is_adx())
             && let Some(index) = self.cart.sram_index(address)
         {
             return Target::Sram(index);
+        } else if !self.cart.rom_connected(bank, offset) || (self.cart.is_gsu() && bank & 0x20 != 0)
+        {
+            return Target::Open;
         }
-        Target::Rom(self.cart.rom_index(address))
+        self.cart
+            .mapped_rom(address)
+            .map_or(Target::Open, Target::Rom)
     }
 
     /// Read a byte without charging cycles or side-effect-free guarantees.
@@ -256,6 +301,9 @@ impl System {
                 #[cfg(feature = "trace")]
                 watch(address, b'r', self.wram[index], self.clock.absolute);
                 self.wram[index]
+            }
+            Target::Rom(index) if self.sa1.is_some() => {
+                self.cart.rom().get(index).copied().unwrap_or(0)
             }
             Target::Rom(index) => self.cart.read(index),
             Target::Sram(index) => self.cart.sram_read(index),
@@ -269,6 +317,8 @@ impl System {
                 crate::trace::register(self.clock.absolute, address, value, false);
                 value
             }
+            Target::Sa1(addr) => self.sa1_port(addr, None),
+            Target::Device(offset) => self.cart.device_read(offset, self.open_bus),
             Target::Open => self.open_bus,
         }
     }
@@ -295,7 +345,44 @@ impl System {
                 crate::trace::register(self.clock.absolute, address, value, true);
                 self.poke_io(value, reg);
             }
+            Target::Sa1(addr) => {
+                self.sa1_port(addr, Some(value));
+            }
+            Target::Device(offset) => self.write_device(offset, value),
             Target::Open => {}
+        }
+    }
+
+    fn sa1_port(&mut self, address: u32, write: Option<u8>) -> u8 {
+        let chip = self.sa1.as_mut().unwrap();
+        let value = if let Some(value) = write {
+            chip.board
+                .write(address, value, self.secondary, &mut self.cart);
+            value
+        } else {
+            chip.board
+                .read(address, self.secondary, &self.cart, self.open_bus)
+        };
+        // Reading the variable-length data port fetches through the SA-1
+        // bus even when the host initiated the access.
+        let elapsed = std::mem::take(&mut chip.board.stream_cycles);
+        if self.secondary {
+            self.clock.cycles += elapsed;
+        } else {
+            chip.cycles = chip.cycles.saturating_add(elapsed);
+        }
+        value
+    }
+
+    fn write_device(&mut self, offset: u16, value: u8) {
+        if self.cart.write_device(offset, value) {
+            // A page change can affect the next opcode without a jump.
+            self.cpu_pc_window = self.pc_window(self.cpu_pc_base);
+        }
+        // End this step at the instruction boundary on an unsupported
+        // diagnostic. Never let the CPU consume invented ROM bytes.
+        if self.cart.device.needs_data_rom() {
+            self.clock.frame_end = true;
         }
     }
 
@@ -308,7 +395,7 @@ impl System {
             // the CPU offset to anchor the window (negative for low LoROM).
             Target::Rom(index) => Some(PcWindow::Rom(index as i64 - i64::from(address as u16))),
             Target::Sram(index) => {
-                if self.cart.sram_mask() & 0x0fff == 0x0fff {
+                if !self.cart.direct_ram() {
                     return None;
                 }
                 let base = (index & self.cart.sram_mask()) as i64 - i64::from(address as u16);
@@ -436,6 +523,14 @@ impl System {
     }
 
     fn read_bus<const DATA: bool>(&mut self, address: u32) -> u8 {
+        // S-CPU direct page and stack mirrors always hit internal work RAM.
+        // The secondary processor instead sees cartridge IRAM in this range.
+        #[cfg(not(feature = "trace"))]
+        if address & 0x40_e000 == 0 && !self.secondary && !self.in_dma {
+            let value = self.wram[address as usize & 0x1fff];
+            self.tick(bus::SLOW);
+            return value;
+        }
         let value = self.peek(address);
         #[cfg(feature = "registers")]
         if DATA && let Some(port) = register_address(address) {
@@ -453,8 +548,18 @@ impl System {
         if let Some(port) = register_address(address) {
             crate::registers::write(port, value);
         }
+        #[cfg(not(feature = "trace"))]
+        if address & 0x40_e000 == 0 && !self.secondary && !self.in_dma {
+            self.wram[address as usize & 0x1fff] = value;
+            self.tick(bus::SLOW);
+            return;
+        }
         self.poke(value, address);
-        self.charge(address, 1);
+        // Snes9x af870e0 S9xSA1SetByte, unlike S9xSA1GetByte, does
+        // not add bus cycles for stores on the secondary processor.
+        if !self.secondary {
+            self.charge(address, 1);
+        }
     }
 
     /// Read a word; the second byte follows `wrap`.
@@ -475,7 +580,10 @@ impl System {
                 Wrap::Bank => 0xffff,
                 Wrap::None => 0xff_ffff,
             };
-        if address & mask == mask {
+        if self.secondary
+            || address & mask == mask
+            || (self.sa1.is_some() && matches!(self.target(address), Target::Sa1(_)))
+        {
             let low = self.read_bus::<DATA>(address);
             self.open_bus = low;
             let high = self.read_bus::<DATA>(bus::next_byte_address(address, wrap));
@@ -505,7 +613,7 @@ impl System {
                 let high = self.read_bus::<DATA>(next);
                 u16::from(low) | u16::from(high) << 8
             }
-            Target::Ppu(_) | Target::Io(_) => {
+            Target::Ppu(_) | Target::Io(_) | Target::Device(_) | Target::Sa1(_) => {
                 let low = self.read_bus::<DATA>(address);
                 let high = self.read_register_next::<DATA>(next);
                 u16::from(low) | u16::from(high) << 8
@@ -523,6 +631,8 @@ impl System {
     fn read_register_next<const DATA: bool>(&mut self, next: u32) -> u8 {
         let value = match self.target(next) {
             Target::Ppu(_) => self.peek_ppu(next as u16),
+            Target::Sa1(addr) => self.sa1_port(addr, None),
+            Target::Device(offset) => self.cart.device_read(offset, self.open_bus),
             _ => self.peek_io(next as u16),
         };
         #[cfg(feature = "registers")]
@@ -550,7 +660,10 @@ impl System {
                 Wrap::Bank => 0xffff,
                 Wrap::None => 0xff_ffff,
             };
-        if address & mask == mask {
+        if self.secondary
+            || address & mask == mask
+            || (self.sa1.is_some() && matches!(self.target(address), Target::Sa1(_)))
+        {
             let next = bus::next_byte_address(address, wrap);
             if !high_first {
                 self.write(value as u8, address);
@@ -595,7 +708,7 @@ impl System {
                     self.poke_ppu(high, next as u16);
                 }
             }
-            Target::Ppu(_) | Target::Io(_) => {
+            Target::Ppu(_) | Target::Io(_) | Target::Device(_) | Target::Sa1(_) => {
                 let (first, second) = if high_first {
                     (next, address)
                 } else {
@@ -620,6 +733,10 @@ impl System {
         crate::trace::register(self.clock.absolute, address, value, true);
         match self.target(address) {
             Target::Ppu(reg) => self.poke_ppu(value, reg),
+            Target::Sa1(addr) => {
+                self.sa1_port(addr, Some(value));
+            }
+            Target::Device(offset) => self.write_device(offset, value),
             _ => self.poke_io(value, address as u16),
         }
         self.charge(address, 1);
@@ -637,6 +754,11 @@ impl System {
         }
         if self.dma_active() && reg > 0x21ff {
             reg = 0x2100 | reg & 0xff;
+        }
+        if reg == 0x2800
+            && let Some(clock) = self.cart.device.clock_mut()
+        {
+            return clock.read();
         }
         // $2181-$2183 are write-only and return CPU open bus, even for DMA.
         if (0x2100..=0x2180).contains(&reg) {
@@ -688,6 +810,12 @@ impl System {
             if reg > 0x21ff {
                 reg = 0x2100 | reg & 0xff;
             }
+        }
+        if reg == 0x2801
+            && let Some(clock) = self.cart.device.clock_mut()
+        {
+            clock.write(value);
+            return;
         }
         if reg <= 0x2183 {
             match reg {

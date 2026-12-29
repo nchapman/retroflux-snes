@@ -5,7 +5,7 @@ The [acceptance plan](acceptance/ntsc.json) pins reviewed AI inputs via the
 are for new trials, not reproducing the frozen bytes. Keep authorized ZIPs,
 recordings, lock and review reports private under `.retroflux/gameplay/ntsc/`.
 Use trusted local core paths in `retroflux.local.toml`. No model or prior save
-is needed to replay.
+is needed to replay. `mise run lab -- suite list` lists the suites.
 
 ```sh
 mise run doctor:public
@@ -17,6 +17,16 @@ mise run verify:full
 
 The last two commands test the candidate. The single case is for triage;
 only the full acceptance run can establish a match for this revision.
+`doctor` checks prerequisites without loading cores. `verify` builds the
+release export and replays acceptance. `verify:full` also runs `doctor`
+before replay, then checks reset and full-context replay on every route.
+
+The final `suite saves --suite ntsc` pass finds the first change to persistent
+data. At least one route must exercise battery restart, save ownership and
+full-context replay. F-Zero writes before the midpoint checkpoint, so midpoint
+replay alone would miss rollback. Report skips separately: unchanged saves
+cannot demonstrate rollback protection. RTC is unsupported.
+
 After verifying parity, use
 `mise run bench:suite -- --suite ntsc --trials 3` to time the candidate export.
 Append `--paired --verify-first` to require a match before timing both cores.

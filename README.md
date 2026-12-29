@@ -1,98 +1,101 @@
 # Retroflux SNES
 
-[Download v0.2.1](https://github.com/nchapman/retroflux-snes/releases/tag/v0.2.1) · [Core installation](RELEASE.md)
+A Super Nintendo emulator for Retroflux, RetroArch and other libretro frontends.
 
-One Rust SNES machine drives the native
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
-adapter in `src/lib.rs` and the libretro export in `libretro/`. It implements
-plain LoROM and HiROM, 65C816 execution, timed DMA/HDMA, PPU rendering,
-SPC700/DSP audio and two standard pads. The verification target is the frozen
-50-game NTSC suite, not general SNES compatibility. See [ROADMAP.md](ROADMAP.md)
-for evidence still needed.
+[Releases](https://github.com/nchapman/retroflux-snes/releases) · [Installation and checksums](RELEASE.md) · [Changelog](CHANGELOG.md)
 
-The core uses checked CPU decoders. Cargo fetches the SDK and Lab at
-revision `b6e28c7` from GitHub.
+<a id="play-a-cartridge"></a>
 
-## Play a cartridge
+## Quick start
 
-With Rust 1.99 and a native toolchain installed, build the libretro core.
-For example, on macOS with the Retroflux frontend on your path:
+1. Download the core ZIP for your platform from **Releases**, verify it against
+   `SHA256SUMS` and extract it. The Android build is a library, not an APK.
+2. In RetroArch, put the library in **Cores** and the `.info` file in **Core Info**.
+   Choose **Load Core** and select Retroflux SNES.
+3. Choose **Load Content** and open your own uncompressed NTSC `.sfc` or `.smc`
+   cartridge image. No BIOS or [sound firmware](PLAN.md#sound-processor-startup) is needed.
+
+With the Retroflux frontend instead, run this from the extracted directory
+(macOS example; substitute your library and game paths):
 
 ```sh
-cargo build --locked --release -p retroflux-snes-libretro
-retroflux run --core target/release/libretroflux_snes_libretro.dylib game.sfc
+retroflux run --core ./retroflux_snes_libretro.dylib game.sfc
 ```
 
-Use your own cartridge image. On Linux use `libretroflux_snes_libretro.so`;
-on Windows use `retroflux_snes_libretro.dll`. In RetroArch choose **Load Core**
-and select the library, then **Load Content**. To exercise the compiled core
-without a game, run `mise run conformance` after the setup below.
+Use plain LoROM or HiROM cartridges and up to two standard controllers.
+Development builds also have [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
+for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC, SETA, SPC7110 and Super FX. DSP-1 math is approximate.
+Its diagnostic ROM dump stops with an error; no chip firmware is bundled.
+PAL, multitaps and special controllers remain outside the supported scope.
+The core also advertises `.swc`, `.fig`, `.bs` and `.st`, but a filename
+extension does not imply support for a [cartridge board](src/cart.rs).
 
-## Public checks
+## Settings
 
-Install mise and a C compiler/linker (on Linux also install `pkg-config`,
-`libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
+The only [core option](src/lib.rs), **Allow opposing directions**
+(`opposing_directions`), defaults to `disabled`: pressing left and right
+or up and down together cancels both. Set it to `enabled` to pass both
+presses through, for example when replaying a recording that needs them.
+
+## Snapshots and cartridge saves
+
+**Loading a snapshot does not rewind battery saves or RTC calendars.** To resume with the same
+persistent data, restore the matching frontend save first, then the snapshot.
+Use the **same image bytes** (including any copier header) and the same
+`opposing_directions` setting. Snes9x states and old v1 snapshots won't load.
+A rejected snapshot leaves the live session and battery data intact.
+
+Native `capture_state` / `restore_state` and libretro serialization share
+[SNES state v2](PLAN.md#snapshot-boundary). Capture between steps. The size
+stays fixed for that load and includes volatile cartridge RAM. The frontend
+keeps its negotiated video mode; the next picture requests any needed change.
+
+<a id="public-checks"></a>
+
+## Build and test
+
+From the repository root, use [mise](https://mise.jdx.dev/), Python 3 and a
+C compiler/linker. On Debian or Ubuntu also install `pkg-config`,
+`libasound2-dev` and `libudev-dev`. Review [mise.toml](mise.toml) (Rust 1.99.0)
+and leave `RETROFLUX_SNES_ROM` and `IPL_REPLAY` unset for ROM-free checks.
 
 ```sh
 mise trust
 mise install
 mise run check
-mise run doctor:public
 mise run build:export
 ```
 
-Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
-builds the pinned revision with Cargo and caches it across projects.
-For a trusted development build, set
-`RETROFLUX_LAB` to its executable path.
+`check` runs formatting, lint, documentation and tests, including a comparison
+of the native machine and compiled debug core with an original test cartridge.
+`build:export` writes the optimized library to `target/release/`:
+`libretroflux_snes_libretro.dylib` on macOS, `libretroflux_snes_libretro.so`
+on Linux or `retroflux_snes_libretro.dll` on Windows.
 
-See [quality checks](docs/quality.md) for coverage, dependency audits,
-advisory lints and ROM-free benchmark comparisons.
-The locked release build produces `target/release/libretroflux_snes_libretro.dylib`
-on macOS (`.so` on Linux). Tests use original tiny programs. Leave
-`RETROFLUX_SNES_ROM` and `IPL_REPLAY` unset for ROM-free runs.
+On `main`, the [native adapter](src/lib.rs) and [libretro export](libretro/src/lib.rs)
+share one Rust machine. The [SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
+and [Lab](tools/lab.sh) use revision `b6e28c7`. Release v0.2.1 uses `5f0edbb`
+and predates the rendering, CPU wait-loop and audio optimizations on `main`.
 
-## Snapshots and cartridge saves
-
-Native `capture_state` / `restore_state` and libretro serialization share
-[SNES state v2](src/state/mod.rs). The sound processor starts through a
-high-level upload service, not a bundled firmware image. While enabled,
-the reset vector points to `$FFC0`; execution there restarts the service.
-Other entry points and data reads see RAM, not a firmware overlay. The old v1 boot
-execution state cannot safely resume and is rejected. Battery saves are
-separate. Capture between steps and restore with the
-**same image bytes** (including any copier header) and `opposing_directions`
-setting. The size stays fixed for that load. This is not a Snes9x state.
-
-Snapshots include volatile cartridge RAM but **do not rewind battery RAM**.
-To resume with the same persistent data, restore the matching host save first,
-then restore the snapshot. The host keeps its negotiated AV mode; the next
-picture requests any needed change. If the decoder rejects a snapshot, both
-native and libretro sessions keep their live state and battery data. Continue
-playing or retry with a compatible snapshot without reloading.
+For additional ROM-free checks, `mise run doctor:public` validates project
+metadata and pins. `mise run conformance` exercises the compiled release
+library and generates [RetroArch metadata](RELEASE.md#check-the-actual-export).
+The Lab launcher builds and caches the pinned Lab on first use unless
+`RETROFLUX_LAB` points to a trusted executable. See [quality checks](docs/quality.md)
+for coverage, audits and benchmarks.
 
 ## Trusted local verification
 
-Read [PLAN.md](PLAN.md) and [gameplay verification](suites/gameplay/README.md).
-Copy `retroflux.local.example.toml` to `retroflux.local.toml` and configure
-trusted paths privately. Loading a core executes native code. Keep binaries,
-content, saves, recordings and credentials out of Git.
+Public checks don't establish gameplay compatibility. The [NTSC suite](suites/gameplay/README.md)
+compares video, audio and timing with Snes9x on short routes through 50 games,
+not full playthroughs. See the [roadmap](ROADMAP.md) for recorded results.
 
-- `mise run doctor` checks local acceptance prerequisites without loading cores.
-- `mise run verify` builds the release export and replays frozen acceptance.
-- `mise run verify:full` builds, runs `doctor`, then runs Lab verification and
-  acceptance transitions. Require reset and full-context replay on every route.
-  Finally, `suite saves --suite ntsc` finds the first change to persistent data
-  and requires at least one route to exercise battery restart, save ownership
-  and full-context replay. F-Zero writes before the midpoint checkpoint, so
-  midpoint replay alone would miss rollback. Report skips separately; unchanged
-  saves cannot demonstrate protection against rollback. RTC is unsupported.
-- `mise run release:check` runs `check`, `doctor:public`, `audit`, `coverage`
-  and `verify:full` in order, stopping on failure. It does not publish. Optional `verify:tas`
-  diagnostics are separate and use the already built candidate.
-
-See [v0.1 release preparation](RELEASE.md) for the original test cartridge,
-export checks, RetroArch metadata and remaining distribution gates.
+With authorized private inputs, copy [retroflux.local.example.toml](retroflux.local.example.toml)
+to `retroflux.local.toml` and configure trusted paths. Loading a core executes
+native code. Keep binaries, content, saves, recordings and credentials out of Git.
+Run `mise run verify:full` for acceptance, reset, restore and battery checks.
+[Release qualification](RELEASE.md#qualification-gates) and optional
+[TAS diagnostics](suites/gameplay/diagnostics/tas.md) are separate.
 
 ## License
 

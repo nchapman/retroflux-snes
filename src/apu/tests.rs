@@ -678,6 +678,33 @@ fn reset_entry_runs_ram_only_after_the_host_program_disables_boot() {
 }
 
 #[test]
+fn boot_reentry_can_skip_stack_setup_or_the_entire_ram_clear() {
+    for (entry, x, ready, stack, ram) in [
+        (0xffc2, 0xef, 2397, 0xef, 0),
+        (0xffc2, 3, 37, 3, 0),
+        (0xffc9, 0, 5, 0xfb, 0x81),
+    ] {
+        let mut bus = SpcBus::new();
+        let mut smp = Spc700::new();
+        smp.pc = entry;
+        smp.sp = 0xfb;
+        smp.x = x;
+        bus.ram[2] = 0x81;
+        bus.ram[usize::from(stack) + 1] = 0x42;
+        smp.run(ready - 1, &mut bus);
+        assert_eq!(bus.cpu_read_port(0), 0);
+        smp.run(1, &mut bus);
+        assert_eq!(bus.cpu_read_port(0), 0xaa);
+        assert_eq!(smp.sp, stack);
+        assert_eq!(bus.ram[2], ram);
+        assert_eq!(bus.ram[usize::from(stack) + 1], 0x42);
+        assert!(smp.boot_valid());
+        smp.run(5, &mut bus);
+        assert_eq!(bus.cpu_read_port(1), 0xbb);
+    }
+}
+
+#[test]
 fn boot_ready_transfer_and_launch_follow_port_deadlines() {
     let mut bus = SpcBus::new();
     let mut smp = Spc700::new();

@@ -609,6 +609,7 @@ pub(super) fn rti(cpu: &mut Cpu, sys: &mut System) {
 
 /* Traps and interrupts ****************************************************/
 
+#[derive(Clone, Copy)]
 pub(super) enum Interrupt {
     Brk,
     Cop,
@@ -656,7 +657,23 @@ pub(super) fn interrupt(cpu: &mut Cpu, sys: &mut System, source: Interrupt) {
     }
     sys.open_bus = cpu.p;
     cpu.p = (cpu.p & !DECIMAL) | IRQ_DISABLE;
-    let target = sys.read_word(vector, Wrap::None);
+    let redirect = sys.sa1.as_ref().and_then(|chip| {
+        let regs = &chip.board.regs;
+        let index = match source {
+            Interrupt::Irq if sys.secondary => 7,
+            Interrupt::Nmi if sys.secondary => 5,
+            Interrupt::Irq if regs[9] & 0x40 != 0 => 14,
+            Interrupt::Nmi if regs[9] & 0x10 != 0 => 12,
+            _ => return None,
+        };
+        Some(u16::from_le_bytes([regs[index], regs[index + 1]]))
+    });
+    let target = if let Some(pc) = redirect {
+        sys.tick(12);
+        pc
+    } else {
+        sys.read_word(vector, Wrap::None)
+    };
     sys.open_bus = (target >> 8) as u8;
     cpu.set_pc_base(sys, u32::from(target));
 }
@@ -669,7 +686,7 @@ pub(super) fn stp(cpu: &mut Cpu, _sys: &mut System) {
 pub(super) fn wai(cpu: &mut Cpu, sys: &mut System) {
     cpu.waiting_for_interrupt = true;
     cpu.repeat_instruction(sys, 1);
-    sys.tick(6);
+    sys.tick(if sys.secondary { 12 } else { 6 });
 }
 
 /* Block moves *************************************************************/

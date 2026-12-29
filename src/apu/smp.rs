@@ -798,8 +798,7 @@ impl Spc700 {
 
     /// Fetch or resume an opcode and execute through its next deadline.
     fn step(&mut self, bus: &mut SpcBus) {
-        if self.step >= boot::READY || (self.step == 0 && self.pc == boot::ENTRY && bus.ipl_enable)
-        {
+        if self.step >= boot::READY || (self.step == 0 && bus.ipl_enable && self.boot_entry()) {
             self.boot_step(bus);
             return;
         }

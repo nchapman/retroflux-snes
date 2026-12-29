@@ -339,3 +339,47 @@ fn export_keeps_the_last_accepted_width_and_retries_after_rejection() {
     host.run_frames(1).unwrap();
     assert_eq!(host.video.last_frame().unwrap().width, 256);
 }
+
+#[test]
+fn dsp1_diagnostic_rom_dump_stops_instead_of_returning_fabricated_data() {
+    let mut rom = register_program(&[]);
+    rom.resize(0x18_0000, 0);
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x30, 5, 11, 3]);
+    let mut code = vec![0xa9, 0x42, 0x8f, 0, 0, 0x70]; // store before the dump
+    for byte in [0x1f, 0, 0] {
+        code.extend([0xa9, byte, 0x8f, 0, 0, 0x60]);
+    }
+    code.extend([0xa9, 0x99, 0x8f, 0, 0, 0x70, 0x80, 0xfe]); // unreachable
+    rom[..code.len()].copy_from_slice(&code);
+    let mut host = TestHost::<Core>::load_counting(Content::Bytes(&rom)).unwrap();
+    let error = host.run_frames(1).unwrap_err();
+    assert!(error.to_string().contains("DSP-1 diagnostic ROM dump"));
+    // The SDK poisons the failed session, so inspect the exported cells directly.
+    assert_eq!(host.session().battery()[0].get(), 0x42);
+}
+
+#[test]
+fn st010_runs_word_commands_against_the_host_save_across_reset() {
+    let mut rom = register_program(&[]);
+    rom[0x7fd5..=0x7fd8].copy_from_slice(&[0x30, 0xf6, 10, 0]);
+    let program = [
+        0x8f, 0, 0, 0x60, // enable ST010
+        0x18, 0xfb, 0xc2, 0x20, // native, 16-bit accumulator
+        0xa9, 6, 0x80, 0x8f, 0x20, 0, 0x68, // opcode and trigger in one STA
+        0x80, 0xfe,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let mut save = host.save_ram().unwrap();
+    assert_eq!(save, vec![0; 4096]);
+    save[2] = 13;
+    for x in [2, 11] {
+        save[0] = x;
+        host.restore_save_ram(&save).unwrap();
+        host.run_frames(1).unwrap();
+        save[0x20] = 6;
+        save[0x10..0x14].copy_from_slice(&(u32::from(x) * 26).to_le_bytes());
+        assert_eq!(host.save_ram().unwrap(), save);
+        host.reset().unwrap();
+    }
+}

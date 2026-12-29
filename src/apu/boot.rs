@@ -1,4 +1,4 @@
-//! High-level SPC upload service. Only the enabled reset entry is special;
+//! High-level SPC upload service. Supports reset and two warm entries;
 //! the reset vector points there and other reads see RAM. Timing is in SPC cycles
 //! between port events, measured with synthetic uploads on this core.
 
@@ -34,6 +34,33 @@ const DATA_WRITE: u8 = 145;
 const ECHO_WRITE: u8 = 146;
 
 impl Spc700 {
+    /// A driver can restart the uploader with its own stack top, or go
+    /// directly to the ready signal without disturbing RAM or the stack.
+    /// Only accelerate clears confined to ordinary low-page RAM.
+    pub(super) fn boot_entry(&self) -> bool {
+        match self.pc {
+            ENTRY | 0xffc9 => true,
+            0xffc2 => (1..=0xef).contains(&self.x) && self.psw & 0x20 == 0,
+            _ => false,
+        }
+    }
+
+    fn boot_start(&mut self, bus: &mut SpcBus) -> u16 {
+        let wait = match self.pc {
+            ENTRY => STARTUP,
+            0xffc2 => 5 + 10 * u16::from(self.x),
+            0xffc9 => 3,
+            _ => unreachable!("checked boot entry"),
+        };
+        if self.pc != 0xffc9 {
+            self.sp = if self.pc == ENTRY { 0xef } else { self.x };
+            bus.ram[1..=usize::from(self.sp)].fill(0);
+        }
+        // All three entries share the same resumable service state.
+        self.pc = ENTRY;
+        wait
+    }
+
     pub(super) fn boot_valid(&self) -> bool {
         self.pc == ENTRY
             && (READY..=ECHO_WRITE).contains(&self.step)
@@ -54,11 +81,7 @@ impl Spc700 {
         // A port transaction can straddle the scheduler deadline. Charge
         // its sampling window together, but timestamp each access separately.
         let (phase, wait) = match self.step {
-            START => {
-                self.sp = 0xef;
-                bus.ram[1..=0xef].fill(0);
-                (READY, STARTUP)
-            }
+            START => (READY, self.boot_start(bus)),
             READY | READY_DATA => {
                 self.tick(bus, 1);
                 if self.step == READY {
