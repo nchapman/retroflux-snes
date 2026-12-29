@@ -1,5 +1,10 @@
 # Retroflux SNES changelog
 
+## 0.3.0 — 2026-12-29
+
+- Add experimental enhancement chips including SA-1, Super FX and SPC7110. Schedule PAL fields by region and fix SPC warm startup.
+- Link the Android ARM64 library for 16 KB memory pages.
+
 ## 0.2.1 — 2026-12-22
 
 - Add a Linux ARM 32-bit (ARMv7 hard-float) libretro build for devices

@@ -23,7 +23,7 @@ retroflux run --core ./retroflux_snes_libretro.dylib game.sfc
 ```
 
 Use plain LoROM or HiROM cartridges and up to two standard controllers.
-Development builds also have [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
+Version 0.3.0 also includes [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
 for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC, SETA, SPC7110 and Super FX. DSP-1 math is approximate.
 Its diagnostic ROM dump stops with an error; no chip firmware is bundled.
 PAL, multitaps and special controllers remain outside the supported scope.
@@ -72,10 +72,10 @@ of the native machine and compiled debug core with an original test cartridge.
 `libretroflux_snes_libretro.dylib` on macOS, `libretroflux_snes_libretro.so`
 on Linux or `retroflux_snes_libretro.dll` on Windows.
 
-On `main`, the [native adapter](src/lib.rs) and [libretro export](libretro/src/lib.rs)
-share one Rust machine. The [SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md)
-and [Lab](tools/lab.sh) use revision `b6e28c7`. Release v0.2.1 uses `5f0edbb`
-and predates the rendering, CPU wait-loop and audio optimizations on `main`.
+The [native adapter](src/lib.rs) and [libretro export](libretro/src/lib.rs)
+share one Rust machine. The [SDK](https://github.com/nchapman/retroflux/blob/9685e26ec49bc7ca65b957d2e7d945cc77246497/CORE_SDK.md)
+and [Lab](tools/lab.sh) use revision `9685e26`. Release v0.2.1 uses `5f0edbb`
+and predates the rendering, CPU wait-loop and audio optimizations in v0.3.0.
 
 For additional ROM-free checks, `mise run doctor:public` validates project
 metadata and pins. `mise run conformance` exercises the compiled release
