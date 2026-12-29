@@ -7,6 +7,21 @@ in `src/state/`, not the host's battery buffer. The export adapts geometry,
 not CPU, PPU or audio behavior. Leave `RETROFLUX_SNES_ROM` and `IPL_REPLAY` unset
 for public checks.
 
+## Audio qualification
+
+- **Hardware fidelity.** Check the order of DSP phases, BRR history and echo feedback in `src/apu/dsp/tests.rs`. Emulator parity alone cannot establish the response of a console's analog output. Independent hardware captures are still needed.
+- **Signal integrity.** Compare grouped and single clocks at every sync phase. Round-trip the active DSP pipeline and verify FIFO order across a full batch. Preserve intermediate narrowing, not just the final saturation.
+- **Playback quality.** Capture the 32,040 Hz guest output before host conversion. Check queue depth, underruns, drops and latency separately on desktop and handheld. Level-matched listening during pause, resume and rate changes is still needed.
+
+For an output-preserving change require identical sample counts, PCM digests
+and restored output, and no new steady-state allocations. The historical
+[paired calibration](https://github.com/nchapman/retroflux/blob/c3f47c0b7dec7b9ec516ce0c4f8c6b4bda75ba4e/docs/dsp.md#post-review-calibration)
+measured 200,230 ns p95 per synthetic frame on `lorom-65c816-spc700`.
+Use that result as a reference, not a portable time limit. Recalibrate with
+identical builds on the test host, then alternate base and candidate.
+Investigate repeatable slowdowns outside the same-build noise on each
+workload. Record intentional sound changes against a separate audio baseline.
+
 ## Public checks
 
 Start with `mise run check`. The two lint reviews, `mise run lint:strict`
