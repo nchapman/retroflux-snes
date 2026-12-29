@@ -1,4 +1,4 @@
-//! Native SDK throughput, not a hardware correctness test. See tools/bench_compare.py.
+//! Native SDK throughput, not a hardware correctness test. See `mise run bench:compare`.
 use native_retroflux_snes::Core;
 use retroflux_sdk::{Content, CoreError, Emulator, Region};
 use retroflux_test_host::{
@@ -188,7 +188,7 @@ mod tests {
                 "group":"acceptance", "suite":"ntsc", "mode":"ntsc", "id":"wide",
                 "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
                 "recording":recording, "encoding":movie.encoding(), "frames":1,
-                "recording_checksum":blake3::Hash::from(movie.checksum).to_string(),
+                "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(),
                 "candidate_options":[], "reference_options":{}
             }]
         });

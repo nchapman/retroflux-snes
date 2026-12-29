@@ -162,7 +162,7 @@ steps with counting sinks, then replays separately to hash AV callbacks,
 the final snapshot and persistent data. The example emits one JSON line per
 case; `bench:suite` remains a separate Lab timing workflow.
 
-The [driver](../tools/bench_compare.py) executes both revisions. Use Python 3,
+The pinned Lab `bench-compare` command executes both revisions. Use Python 3,
 Git and tar on an idle machine. It copies only the self-contained current
 [example](../examples/bench.rs) into the archived base; both locked manifests
 must already support the same SDK benchmark and workload APIs. Runs alternate
@@ -184,12 +184,11 @@ mise run profile:compare -- --base HEAD --case sparkster --first 1500 --frames 2
 Open `index.html` locally. Sort by p95, select a game, then zoom to its
 slowest 60 frames. The counter overlay and histogram follow the selection;
 the flame graph covers the captured interval. Re-run with a smaller range
-for narrower sampling. Keep all captures private. The driver saves the raw
-measurements (`capture.json`, plus `base.json` for paired runs) before
-calling Lab's offline `profile report` or `profile compare` to render HTML
-and `report.json`.
+for narrower sampling. Keep all captures private. Lab validates the raw measurements
+(`capture.json`, plus `base.json` for paired runs) and renders HTML and
+`report.json` offline.
 
-The [driver](../tools/profile_run.py) builds separate locked release targets:
+The Lab `profile capture` command builds separate locked release targets:
 
 - Timing starts from power-on with exact pre-roll and one-based frame indices.
   Each pass also checks a fresh full-route SDK benchmark digest outside the
@@ -210,8 +209,7 @@ The [driver](../tools/profile_run.py) builds separate locked release targets:
 
 `profile:compare` **executes the trusted base** with the current profiling
 example and its own manifest and lockfile. Use a compatible base. Each run
-extracts fresh source; Cargo reuses build artifacts per base revision under
-`target/profile-build/base`. Remove that directory to reclaim space. Eight
+extracts fresh source and builds the base in a temporary directory. Eight
 alternating pairs are the default; increase `--trials` for noisy workloads.
 Change is the median of paired trial-total percentage changes. Fewer than
 six pairs are always inconclusive. Otherwise look for a 95% median interval

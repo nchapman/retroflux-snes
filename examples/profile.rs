@@ -175,6 +175,7 @@ fn instrument(
             series.entry(name).or_insert_with(|| vec![0; frames.len()])[index] = count;
         }
     }
+    series.retain(|name, values| !name.contains(".opcode.") || values.iter().any(|&n| n != 0));
     Ok(serde_json::to_value(series)?)
 }
 
@@ -270,7 +271,7 @@ fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result
         }
         drop(player);
         // Always identify the full route, independent of the observed interval.
-        row["digest"] = digest::replay_digest::<Core>(&name, content, &script)?.into();
+        row["digest"] = digest::verify::<Core>(&name, content, &script)?.into();
         serde_json::to_writer(&mut out, &row)?;
         writeln!(out)?;
     }

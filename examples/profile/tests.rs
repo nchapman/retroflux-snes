@@ -30,7 +30,7 @@ fn fixture(dir: &std::path::Path) -> Result<Value, CoreError> {
             "group":"acceptance", "suite":"ntsc", "mode":"ntsc", "id":"probe",
             "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
             "recording":recording, "encoding":movie.encoding(), "frames":3,
-            "recording_checksum":blake3::Hash::from(movie.checksum).to_string(),
+            "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(),
             "candidate_options":[], "reference_options":{}
         }]
     }))
@@ -183,6 +183,9 @@ fn instrument_excludes_preroll_and_preserves_digest() -> Result<(), CoreError> {
         72
     );
     assert!(counters.values().any(|v| v[0].as_u64().unwrap() > 0));
+    let mut opcodes = counters.iter().filter(|(key, _)| key.contains(".opcode."));
+    assert!(opcodes.clone().next().is_some());
+    assert!(opcodes.all(|(_, series)| series.as_array().unwrap().iter().any(|n| n != 0)));
     for (key, values) in counters {
         let series = full["counters"][key].as_array().unwrap();
         assert_eq!(series.len(), 3);
