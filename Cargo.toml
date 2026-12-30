@@ -54,6 +54,13 @@ tempfile = "3"
 zip = { version = "9.9", default-features = false }
 retroflux-test-host.workspace = true
 
+# The interpreter, renderer and sound processor call each other constantly.
+# Optimizing them together is 1-7% faster on an in-order Cortex-A53, where
+# thin LTO matched or beat fat.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
 [lints]
 workspace = true
 
