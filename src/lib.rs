@@ -250,6 +250,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         for (slot, cell) in self.system.cart.sram_mut().iter_mut().zip(battery) {
             *slot = cell.get();
         }
+        self.system.cancel_sa1_idle();
         if let Some(clock) = self.system.cart.device.rtc_mut() {
             frame.copy_rtc_into(clock)?;
         }

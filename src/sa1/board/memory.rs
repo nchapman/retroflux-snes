@@ -50,6 +50,14 @@ impl Board {
         }
     }
 
+    /// Whether the SA-1 can read `address` repeatedly without side effects.
+    pub(crate) fn is_memory(&self, address: u32) -> bool {
+        matches!(
+            self.window(address, true),
+            Window::Rom(_) | Window::Internal(_) | Window::Linear(_) | Window::Bitmap { .. }
+        )
+    }
+
     fn window(&self, address: u32, secondary: bool) -> Window {
         let bank = (address >> 16) as u8;
         let offset = address as usize & 0xffff;

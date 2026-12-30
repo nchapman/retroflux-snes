@@ -1,5 +1,7 @@
 //! Run the cartridge 65C816 at S-CPU instruction boundaries.
 
+pub(crate) mod idle;
+
 use super::{Cpu, IRQ_DISABLE, Interrupt, ops_implied, table};
 use crate::system::System;
 use std::mem;
@@ -26,6 +28,15 @@ pub(crate) fn run(sys: &mut System) {
         return;
     }
 
+    if chip.watch.active() {
+        if pending(&chip.board.regs, chip.cpu.p) == 0 {
+            idle::replay(chip);
+            chip.board.advance(chip.cycles.saturating_sub(start), pal);
+            return;
+        }
+        chip.watch.cancel();
+    }
+
     let mut cpu = mem::replace(&mut chip.cpu, Cpu::new());
     // Lend the decoder a private cycle counter with no scheduler deadline.
     // This keeps every internal cycle on the same branch-free path on
@@ -44,6 +55,9 @@ pub(crate) fn run(sys: &mut System) {
     chip.cpu = cpu;
     chip.cycles = sys.clock.cycles;
     (sys.clock.cycles, sys.clock.absolute, sys.clock.next_event) = host_time;
+    if chip.watch.active() {
+        idle::replay(chip);
+    }
     chip.board.advance(chip.cycles.saturating_sub(start), pal);
 }
 
@@ -81,29 +95,51 @@ fn execute(cpu: &mut Cpu, sys: &mut System) {
             break;
         }
         let opcode = cpu.fetch_opcode(sys);
-        sys.open_bus = opcode;
-        cpu.pc = cpu.pc.wrapping_add(1);
-        sys.cpu_pc_base = u32::from(cpu.pb) << 16 | u32::from(cpu.pc);
-        table::execute(cpu, sys, opcode);
-        // CLI/SEI take effect immediately here. Both forms of JML cost an
-        // additional internal cycle on this processor.
-        cpu.check_irq_change(sys);
-        if matches!(opcode, 0x5c | 0xdc) {
-            sys.tick(6);
+        let pc = cpu.pc;
+        dispatch(cpu, sys, opcode);
+        if (opcode & 0x1f == 0x10 || matches!(opcode, 0x80 | 0xcb))
+            && pc.wrapping_sub(cpu.pc) < 24
+            && idle::observe(cpu, sys)
+        {
+            break;
         }
     }
 }
 
+#[inline(always)]
+fn dispatch(cpu: &mut Cpu, sys: &mut System, opcode: u8) {
+    sys.open_bus = opcode;
+    cpu.pc = cpu.pc.wrapping_add(1);
+    sys.cpu_pc_base = u32::from(cpu.pb) << 16 | u32::from(cpu.pc);
+    table::execute(cpu, sys, opcode);
+    // CLI/SEI take effect immediately here. Both forms of JML cost an
+    // additional internal cycle on this processor.
+    cpu.check_irq_change(sys);
+    if matches!(opcode, 0x5c | 0xdc) {
+        sys.tick(6);
+    }
+}
+
+/// Interrupts that would be taken now. External requests come from CCNT,
+/// timer/DMA from CIE. CIC masks all four; only NMI acknowledges itself
+/// on entry.
+fn pending(regs: &[u8; 512], status: u8) -> u8 {
+    let enabled = if status & IRQ_DISABLE == 0 {
+        0xf0
+    } else {
+        0x10
+    };
+    ((regs[0] & 0x90) | (regs[0x0a] & 0x60)) & !regs[0x0b] & enabled
+}
+
 fn poll(cpu: &mut Cpu, sys: &mut System) {
     let regs = &mut sys.sa1.as_mut().unwrap().board.regs;
-    // External requests come from CCNT, timer/DMA from CIE. CIC masks all
-    // four; only NMI acknowledges itself on entry.
-    let pending = ((regs[0] & 0x90) | (regs[0x0a] & 0x60)) & !regs[0x0b];
+    let pending = pending(regs, cpu.p);
     let source = if pending & 0x10 != 0 {
         regs[0x0b] |= 0x10;
         regs[0x101] |= 0x10;
         Interrupt::Nmi
-    } else if cpu.p & IRQ_DISABLE == 0 {
+    } else {
         let Some(bit) = [0x40, 0x20, 0x80]
             .into_iter()
             .find(|bit| pending & bit != 0)
@@ -112,8 +148,6 @@ fn poll(cpu: &mut Cpu, sys: &mut System) {
         };
         regs[0x101] |= bit;
         Interrupt::Irq
-    } else {
-        return;
     };
     if mem::take(&mut cpu.waiting_for_interrupt) {
         cpu.pc = cpu.pc.wrapping_add(1);
@@ -122,13 +156,13 @@ fn poll(cpu: &mut Cpu, sys: &mut System) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::run;
     use crate::cart::Cartridge;
     use crate::cpu::{DECIMAL, IRQ_DISABLE, IRQ_SET};
     use crate::system::System;
 
-    fn machine(code: &[u8]) -> System {
+    pub(in crate::cpu::sa1) fn machine(code: &[u8]) -> System {
         let mut rom = vec![0; 0x10_0000];
         rom[0x7fb0..0x7fd5].fill(b' ');
         rom[0x7fd5..0x7fd9].copy_from_slice(&[0x23, 0x35, 10, 5]);

@@ -3,7 +3,7 @@
 pub(crate) mod addr;
 pub(crate) mod ops;
 pub(crate) mod ops_implied;
-mod sa1;
+pub(crate) mod sa1;
 pub(crate) mod table;
 
 #[cfg(test)]
@@ -67,7 +67,8 @@ pub(crate) const IRQ_TRIGGER_NMI: u8 = 4;
 
 /// 65C816 state. Cycle accounting is performed by the [`System`] the CPU
 /// runs against; the CPU only decides how many cycles each step consumes.
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Cpu {
     pub a: u16,
     pub x: u16,

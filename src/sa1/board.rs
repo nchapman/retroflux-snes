@@ -81,6 +81,11 @@ impl Default for Board {
 }
 
 impl Board {
+    /// Whether host reads of BW-RAM go through the character converter.
+    pub(crate) fn converting(&self) -> bool {
+        self.character_block != 0
+    }
+
     fn word(&self, index: usize) -> u16 {
         u16::from_le_bytes([self.regs[index], self.regs[index + 1]])
     }

@@ -17,6 +17,7 @@ pub(crate) struct Sa1 {
     pub mem_speed: i32,
     pub pc_base: u32,
     pub window: Option<PcWindow>,
+    pub watch: crate::cpu::sa1::idle::Watch,
 }
 
 #[test]
@@ -70,6 +71,7 @@ impl Default for Sa1 {
             mem_speed: 6,
             pc_base: 0,
             window: None,
+            watch: Default::default(),
         }
     }
 }
@@ -84,4 +86,4 @@ record!(Sa1 {
     mem_speed,
     pc_base,
     window
-});
+} skip { watch });

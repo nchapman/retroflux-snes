@@ -343,7 +343,10 @@ impl System {
                 self.wram[index] = value
             }
             Target::Rom(_) => {}
-            Target::Sram(index) => self.cart.sram_write(index, value),
+            Target::Sram(index) => {
+                self.cancel_sa1_idle();
+                self.cart.sram_write(index, value);
+            }
             Target::Ppu(reg) => {
                 crate::trace::register(self.clock.absolute, address, value, true);
                 self.poke_ppu(value, reg);
@@ -362,6 +365,10 @@ impl System {
 
     fn sa1_port(&mut self, address: u32, write: Option<u8>) -> u8 {
         let chip = self.sa1.as_mut().unwrap();
+        // Converting a tile for the host also writes I-RAM.
+        if !self.secondary && (write.is_some() || chip.board.converting()) {
+            chip.watch.cancel();
+        }
         let value = if let Some(value) = write {
             chip.board
                 .write(address, value, self.secondary, &mut self.cart);
@@ -379,6 +386,13 @@ impl System {
             chip.cycles = chip.cycles.saturating_add(elapsed);
         }
         value
+    }
+
+    /// The SA-1 may be polling battery RAM that the host is changing.
+    pub(crate) fn cancel_sa1_idle(&mut self) {
+        if let Some(chip) = &mut self.sa1 {
+            chip.watch.cancel();
+        }
     }
 
     fn write_device(&mut self, offset: u16, value: u8) {
@@ -703,6 +717,7 @@ impl System {
                 self.charge(address, 2);
             }
             Target::Sram(index) => {
+                self.cancel_sa1_idle();
                 self.cart.sram_write(index, low);
                 self.cart.sram_write(index + 1, high);
                 self.charge(address, 2);
