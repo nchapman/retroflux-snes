@@ -8,16 +8,33 @@ pub(super) const RESET: [u8; 8] = [0, 0, 0, 0, 0, 1, 2, 3];
 
 /// A context learns quickly until the first prediction error, then tracks
 /// confidence in smaller steps. The run order is shared by many contexts.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 enum Confidence {
-    #[default]
     Initial,
     Learning(u8),
     Tracking(u8),
 }
 
 impl Confidence {
-    fn order(self) -> u8 {
+    const COUNT: usize = 33;
+
+    const fn index(self) -> u8 {
+        match self {
+            Self::Initial => 0,
+            Self::Learning(order) => 1 + order,
+            Self::Tracking(level) => 8 + level,
+        }
+    }
+
+    const fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Initial,
+            1..=8 => Self::Learning(index - 1),
+            _ => Self::Tracking(index - 8),
+        }
+    }
+
+    const fn order(self) -> u8 {
         match self {
             Self::Initial => 0,
             Self::Learning(order) => order,
@@ -26,7 +43,7 @@ impl Confidence {
         }
     }
 
-    fn advance(self, miss: bool) -> Self {
+    const fn advance(self, miss: bool) -> Self {
         match self {
             Self::Initial => Self::Learning(0),
             Self::Learning(order) if miss => Self::Tracking(match order {
@@ -37,15 +54,49 @@ impl Confidence {
             }),
             Self::Learning(7) => Self::Tracking(24),
             Self::Learning(order) => Self::Learning(order + 1),
-            Self::Tracking(level) if miss => Self::Tracking((level - 1).max(1)),
-            Self::Tracking(level) => Self::Tracking((level + 1).min(24)),
+            Self::Tracking(1) if miss => self,
+            Self::Tracking(level) if miss => Self::Tracking(level - 1),
+            Self::Tracking(24) => self,
+            Self::Tracking(level) => Self::Tracking(level + 1),
         }
     }
 }
 
+/// `Confidence` by index, resolved once for the per-pixel loop.
+#[derive(Clone, Copy)]
+struct State {
+    order: u8,
+    hit: u8,
+    miss: u8,
+    /// Whether a miss also flips the prediction.
+    flips: bool,
+}
+
+static STATES: [State; Confidence::COUNT] = {
+    let mut states = [State {
+        order: 0,
+        hit: 0,
+        miss: 0,
+        flips: false,
+    }; Confidence::COUNT];
+    let mut i = 0;
+    while i < states.len() {
+        let state = Confidence::from_index(i as u8);
+        states[i] = State {
+            order: state.order(),
+            hit: state.advance(false).index(),
+            miss: state.advance(true).index(),
+            flips: matches!(state, Confidence::Initial | Confidence::Tracking(1)),
+        };
+        i += 1;
+    }
+    states
+};
+
 #[derive(Clone, Copy, Default)]
 struct Context {
-    confidence: Confidence,
+    /// Index into `STATES`.
+    state: u8,
     prediction: u8,
 }
 
@@ -60,22 +111,20 @@ struct Input {
 }
 
 impl Input {
-    fn take(&mut self, rom: &[u8]) -> u8 {
-        let byte = rom.get(self.bit / 8).copied().unwrap_or(0);
-        let shift = 7 - self.bit % 8;
-        self.bit += 1;
-        (byte >> shift) & 1
-    }
-
     fn run(&mut self, rom: &[u8], order: u8) -> Run {
         // A zero prefix denotes a full run of predictions. A one prefix
         // shortens it by a little-endian suffix and ends it with a miss.
-        let ends_in_miss = self.take(rom) != 0;
+        let at = self.bit / 8;
+        let bytes = [at, at + 1].map(|at| rom.get(at).copied().unwrap_or(0));
+        let code = u16::from_be_bytes(bytes) << (self.bit % 8);
+        let ends_in_miss = code & 0x8000 != 0;
         let mut remaining = 1 << order;
+        self.bit += 1;
         if ends_in_miss {
-            for bit in 0..order {
-                remaining -= self.take(rom) << bit;
-            }
+            // The first suffix bit is the least significant.
+            let suffix = ((code >> 7) as u8).reverse_bits();
+            remaining -= suffix & (remaining - 1);
+            self.bit += usize::from(order);
         }
         Run {
             remaining,
@@ -113,6 +162,7 @@ impl Decoder {
         }
     }
 
+    #[inline(always)]
     fn pixel(&mut self, rom: &[u8], plane: usize) -> u8 {
         // The index combines plane parity with nearby bits on this row
         // and the preceding one. History is independent for each plane.
@@ -120,24 +170,21 @@ impl Decoder {
         let taps = *history & self.history_mask;
         let index = ((plane & 1) << 4) | usize::from((taps >> 5) | (taps & 3));
         let context = &mut self.contexts[index];
-        let order = context.confidence.order();
-        let run = &mut self.runs[usize::from(order)];
+        let state = STATES[usize::from(context.state)];
+        let run = &mut self.runs[usize::from(state.order)];
         if run.remaining == 0 {
-            *run = self.input.run(rom, order);
+            *run = self.input.run(rom, state.order);
         }
         run.remaining -= 1;
-        let miss = run.remaining == 0 && run.ends_in_miss;
-        let bit = context.prediction ^ u8::from(miss);
+        let mut bit = context.prediction;
         if run.remaining == 0 {
-            if miss
-                && matches!(
-                    context.confidence,
-                    Confidence::Initial | Confidence::Tracking(1)
-                )
-            {
-                context.prediction ^= 1;
+            if run.ends_in_miss {
+                bit ^= 1;
+                context.prediction ^= u8::from(state.flips);
+                context.state = state.miss;
+            } else {
+                context.state = state.hit;
             }
-            context.confidence = context.confidence.advance(miss);
         }
         *history = (*history << 1) | u16::from(bit);
         bit
