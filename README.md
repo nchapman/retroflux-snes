@@ -74,8 +74,8 @@ of the native machine and compiled debug core with an original test cartridge.
 on Linux or `retroflux_snes_libretro.dll` on Windows.
 
 The [native adapter](src/lib.rs) and [libretro export](libretro/src/lib.rs)
-share one Rust machine. The [SDK](https://github.com/nchapman/retroflux/blob/6903dc6faf723c4da05907811fc13e3e633b0717/CORE_SDK.md)
-and [Lab](tools/lab.sh) use revision `6903dc6`. Release v0.2.1 uses `5f0edbb`
+share one Rust machine. The [SDK](https://github.com/nchapman/retroflux/blob/d2020c65ac817a35f01d93a6a6b7f651e44a7f77/CORE_SDK.md)
+and [Lab](tools/lab.sh) use revision `d2020c6`. Release v0.2.1 uses `5f0edbb`
 and predates the rendering, CPU wait-loop and audio optimizations in v0.3.0.
 
 For additional ROM-free checks, `mise run doctor:public` validates project
