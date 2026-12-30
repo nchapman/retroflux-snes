@@ -2,7 +2,8 @@
 
 use super::{ALT, CARRY, CBR, CFGR, GO, Gsu, IRQ, OVERFLOW, PBR, RAMBR, ROMBR, SIGN, WITH, ZERO};
 
-type Handler = fn(&mut Gsu, &[u8], &mut [u8]);
+/// Takes the source register as it was before the prefetch.
+type Handler = fn(&mut Gsu, &[u8], &mut [u8], u16);
 
 macro_rules! handlers {
     ($($high:literal)+) => {
@@ -90,19 +91,25 @@ impl Gsu {
 
     #[inline(always)]
     pub(super) fn step(&mut self, rom: &[u8], ram: &mut [u8]) {
-        HANDLERS[usize::from(self.pipe)](self, rom, ram);
+        let src = self.r[usize::from(self.source & 15)];
+        // Prefetch here, not in the handlers. A fetch may have to fill the
+        // cache, and one such call would make each of them save registers.
+        let op = self.advance(rom, ram);
+        HANDLERS[usize::from(op)](self, rom, ram, src);
     }
 
-    /// Execute `OP`, the instruction in the latch. R15 points one byte
-    /// ahead of it. A PC write redirects future fetches, not the byte we
-    /// just latched.
-    fn instruction_step<const OP: u8>(&mut self, rom: &[u8], ram: &mut [u8]) {
+    /// Execute `OP`, which just left the latch. R15 points two bytes ahead
+    /// of it. A PC write redirects future fetches, not the byte we just
+    /// latched.
+    fn instruction_step<const OP: u8>(&mut self, rom: &[u8], ram: &mut [u8], src: u16) {
         let op = OP;
-        let pc = self.r[15];
-        let src = self.r[usize::from(self.source & 15)];
+        let pc = self.r[15].wrapping_sub(1);
         let reg = op & 15;
-        let rn = self.r[usize::from(reg)];
-        self.advance(rom, ram);
+        let rn = if reg == 15 {
+            pc
+        } else {
+            self.r[usize::from(reg)]
+        };
         let alt = ((self.status & ALT) >> 8) as u8;
         let alt1 = alt & 1 != 0;
         let mut result = None;
@@ -208,12 +215,13 @@ impl Gsu {
             }
             _ => result = self.alu(op, alt, src, rn),
         }
-        if let Some(value) = result {
-            self.store(self.dest, value, rom, ram);
-        }
+        let dest = self.dest;
         self.source = 0;
         self.dest = 0;
         self.status &= !(ALT | WITH);
+        if let Some(value) = result {
+            self.store(dest, value, rom, ram);
+        }
     }
 
     #[inline(always)]

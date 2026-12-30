@@ -245,8 +245,14 @@ impl Gsu {
     fn store(&mut self, reg: u8, value: u16, rom: &[u8], ram: &[u8]) {
         self.r[usize::from(reg & 15)] = value;
         if reg == 14 {
-            self.rom_byte = Self::fetch(self.ports[ROMBR], value, rom, ram);
+            self.buffer_rom(rom, ram);
         }
+    }
+
+    /// Writing R14 reads the ROM byte it points to.
+    #[inline(never)]
+    fn buffer_rom(&mut self, rom: &[u8], ram: &[u8]) {
+        self.rom_byte = Self::fetch(self.ports[ROMBR], self.r[14], rom, ram);
     }
 
     fn memory(&mut self, ram: &mut [u8], addr: u16, write: Option<u16>, byte: bool) -> u16 {
