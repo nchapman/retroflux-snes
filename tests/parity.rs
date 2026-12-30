@@ -144,16 +144,38 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     clock[0x40_8000..0x40_8002].copy_from_slice(&[0x80, 0xfe]);
     clock[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
     clock[0x40_fffd] = 0x80;
-    let mut pair = start(&clock)?;
+    check_srtc(*start(&clock)?)?;
+    check_sdd1(*start(&sdd1_probe())?, &save)
+}
+
+fn check_srtc(mut pair: Parity<Core, LibretroSession>) -> Result<(), CoreError> {
     pair.step(Frame::default())?;
     let rtc = pair.memory(Channel::Rtc, |s, host| {
         s.read_memory(host, MemoryRegion::Rtc)
     })?;
     assert_eq!(rtc.len(), 20);
     assert_eq!(&rtc[6..13], &[1, 0, 1, 0, 0, 10, 6]);
-    pair.close(LibretroSession::close)?;
 
-    check_sdd1(*start(&sdd1_probe())?, &save)
+    // Only the prescaler rewinds. Resume one frame before the NTSC tick
+    // with a different host calendar and check the entire live image.
+    for _ in 1..59 {
+        pair.step(Frame::default())?;
+    }
+    let state = pair.checkpoint()?;
+    pair.step(Frame::default())?;
+    let mut calendar = pair.rtc()?;
+    assert_eq!(calendar[0], 1);
+    calendar[0] = 7;
+    pair.restore_rtc(&calendar)?;
+    pair.reset(LibretroSession::reset)?;
+    assert_eq!(pair.rtc()?, calendar);
+    pair.restore(&state)?;
+    assert_eq!(pair.rtc()?, calendar);
+    pair.step(Frame::default())?;
+    calendar[0] = 8;
+    assert_eq!(pair.rtc()?, calendar);
+    pair.close(LibretroSession::close)?;
+    Ok(())
 }
 
 fn check_display_modes(mut display: Parity<Core, LibretroSession>) -> Result<(), CoreError> {
@@ -291,9 +313,7 @@ fn spc7110(
     pair.reset(LibretroSession::reset)?;
     pair.restore(&state)?;
     assert_eq!(pair.battery()?, newer);
-    let calendar = pair.memory(Channel::Rtc, |s, host| {
-        s.read_memory(host, MemoryRegion::Rtc)
-    })?;
+    let calendar = pair.rtc()?;
     assert_eq!(calendar.len(), 20);
     assert_eq!(calendar[0], 7);
     assert!(pair.checkpoint()? == state);
