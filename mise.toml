@@ -32,11 +32,11 @@ run = "cargo llvm-cov --locked --fail-under-lines 90 -p retroflux-snes --lib --t
 
 [tasks.profile]
 description = "Profile verified NTSC gameplay; --case ID --sample adds native stacks"
-run = "sh tools/lab.sh profile capture --suite ntsc --source examples/profile/digest.rs"
+run = "sh tools/lab.sh profile capture --suite ntsc"
 
 [tasks."profile:compare"]
 description = "Compare against a trusted Git revision: --base REV [--case ID]"
-run = 'sh tools/lab.sh profile capture --suite ntsc --source examples/profile/digest.rs --compare'
+run = 'sh tools/lab.sh profile capture --suite ntsc --compare'
 
 [tasks."bench:compare"]
 description = "Compare native frames against a trusted local Git revision"

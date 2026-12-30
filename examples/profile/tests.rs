@@ -52,6 +52,7 @@ fn validates_options_and_windows() -> Result<(), CoreError> {
         "--mode time --first 0",
         "--mode time --frames 0",
         "--mode sample --repeat 0",
+        "--mode sample --repeat 1001",
         "--mode time --frames 500001",
         "--mode time --repeat 2",
         "--mode time --mode time",
@@ -164,7 +165,7 @@ fn instrument_excludes_preroll_and_preserves_digest() -> Result<(), CoreError> {
     let dir = tempfile::tempdir()?;
     let workload = fixture(dir.path())?;
     let rom = std::fs::read(dir.path().join("probe.sfc"))?;
-    let mut player = Player::start(Content::Bytes(&rom), &[])?;
+    let mut player = start(Content::Bytes(&rom), &[])?;
     let oversized = vec![Frame::default(); 16_384];
     assert!(instrument(&mut player, &oversized, true).is_err());
     let full = report("--mode instrument", &workload)?;

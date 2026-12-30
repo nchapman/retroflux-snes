@@ -1,19 +1,15 @@
 //! Profile verified Lab routes. Sample mode uses a line-oriented stdin handshake.
 use std::io::{self, BufRead, Write};
-use std::time::Instant;
 
 use native_retroflux_snes::Core;
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, Load, Region, Step};
+use retroflux_sdk::{Content, CoreError, Emulator, Load, Region};
 use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
-    CountingHost, TestHost,
+    CountingHost, TestHost, bench,
     workload::{self, Limits, Route},
 };
 use serde_json::json;
-
-#[path = "profile/digest.rs"]
-mod digest;
 
 const LIMITS: Limits = Limits {
     max_json: 512 * 1024,
@@ -21,7 +17,6 @@ const LIMITS: Limits = Limits {
     max_content: 64 * 1024 * 1024,
     max_frames: 750_000,
 };
-const MAX_SAFE: u64 = (1 << 53) - 1;
 
 #[derive(PartialEq)]
 enum Mode {
@@ -75,7 +70,7 @@ impl Options {
             }
         }
         let mode = mode.ok_or("expected --mode time|instrument|summary|sample")?;
-        let repeat = repeat.unwrap_or(1);
+        let repeat = worker::repeats(repeat.unwrap_or(1))?;
         if mode != Mode::Sample && repeat != 1 {
             return Err("only sample mode supports multiple repeats".into());
         }
@@ -92,40 +87,18 @@ impl Options {
     }
 }
 
-struct Player(CountingHost<Core>);
+type Player = CountingHost<Core>;
 
-impl Player {
-    fn start(content: Content<'_>, preroll: &[Frame]) -> Result<Self, CoreError> {
-        let mut player = Self(TestHost::load_counting(content)?);
-        for frame in preroll {
-            player.step::<false>(*frame)?;
-        }
-        Ok(player)
-    }
-
-    fn step<const TIMED: bool>(&mut self, mut input: Frame) -> Result<u64, CoreError> {
-        let (session, services) = self.0.parts_with_input(&mut input);
-        let mut host = std::hint::black_box(services);
-        let start = TIMED.then(Instant::now);
-        let result = session.step(&mut host)?;
-        let ns = start.map_or(0, |t| t.elapsed().as_nanos());
-        if result != Step::Continue {
-            return Err("unexpected shutdown during profile replay".into());
-        }
-        if ns > MAX_SAFE.into() {
-            return Err("step duration exceeds safe integer range".into());
-        }
-        Ok(ns as u64)
-    }
+fn start(content: Content<'_>, preroll: &[Frame]) -> Result<Player, CoreError> {
+    let mut player = TestHost::load_counting(content)?;
+    worker::advance(&mut player, preroll)?;
+    Ok(player)
 }
 
 // The external sampler retains only stacks through this exact window.
 #[inline(never)]
 fn profile_window(player: &mut Player, frames: &[Frame]) -> Result<(), CoreError> {
-    for frame in frames {
-        player.step::<false>(*frame)?;
-    }
-    Ok(())
+    std::hint::black_box(worker::advance(player, frames))
 }
 
 #[cfg(feature = "profile")]
@@ -135,27 +108,16 @@ fn instrument(
     opcodes: bool,
 ) -> Result<serde_json::Value, CoreError> {
     use native_retroflux_snes::profile;
-    let mut series = std::collections::BTreeMap::new();
     profile::reset();
-    for (index, frame) in frames.iter().enumerate() {
-        player.step::<false>(*frame)?;
+    let mut series = worker::counters(player, frames, 8 << 20, |session, host| {
+        let step = session.step(host)?;
         let counts = if opcodes {
             profile::take()
         } else {
             profile::take_summary()
         };
-        // Even zeroes take two JSON bytes each. Bound the in-memory matrix
-        // before allocating hundreds of opcode series for a long recording.
-        if counts.len().saturating_mul(frames.len()) > 8 * 1024 * 1024 {
-            return Err("counter matrix too large; select a shorter window".into());
-        }
-        for (name, count) in counts {
-            if count > MAX_SAFE {
-                return Err("counter exceeds safe integer range".into());
-            }
-            series.entry(name).or_insert_with(|| vec![0; frames.len()])[index] = count;
-        }
-    }
+        Ok((step, counts))
+    })?;
     series.retain(|name, values| !name.contains(".opcode.") || values.iter().any(|&n| n != 0));
     Ok(serde_json::to_value(series)?)
 }
@@ -169,11 +131,11 @@ fn sample(
     repeat: usize,
 ) -> Result<(), CoreError> {
     let (preroll, frames) = script.split_at(skip);
-    let mut first = Some(Player::start(content, preroll)?);
+    let mut first = Some(start(content, preroll)?);
     worker::sample(input, out, repeat, script.len(), |_| {
         let mut player = match first.take() {
             Some(player) => player,
-            None => Player::start(content, preroll)?,
+            None => start(content, preroll)?,
         };
         profile_window(&mut player, frames)
     })
@@ -228,21 +190,17 @@ fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result
             "name": name, "content_id": route.content_id,
             "recording_checksum": route.recording_checksum, "first": options.first,
         });
-        let mut player = Player::start(content, preroll)?;
+        let mut player = start(content, preroll)?;
         #[cfg(feature = "profile")]
         if let Mode::Instrument { opcodes } = options.mode {
             row["counters"] = instrument(&mut player, frames, opcodes)?;
         }
         if options.mode == Mode::Time {
-            let mut ns = Vec::with_capacity(frames.len());
-            for frame in frames {
-                ns.push(player.step::<true>(*frame)?);
-            }
-            row["ns"] = serde_json::to_value(ns)?;
+            row["ns"] = worker::timings(&mut player, frames)?.into();
         }
         drop(player);
         // Always identify the full route, independent of the observed interval.
-        row["digest"] = digest::verify::<Core>(&name, content, &script)?.into();
+        row["digest"] = bench::replay_digest::<Core>(&name, content, &script)?.into();
         serde_json::to_writer(&mut out, &row)?;
         writeln!(out)?;
     }
