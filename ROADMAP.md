@@ -79,8 +79,10 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   or cycle-accurate busy timing. Transfers stop at the workspace boundary.
 - **[DSP-1](src/cart/dsp1/mod.rs) and [DSP-2](src/cart/dsp2.rs)** run commands,
   not instructions or cycle-accurate busy timing. DSP-1 uses generated
-  trigonometric samples, integer geometry and approximate clipping rather
-  than a chip ROM. Rounding, extreme inputs and projection can differ.
+  trigonometric samples and integer geometry rather than a chip ROM. In
+  randomized comparisons its arithmetic, rotation, raster and targeting
+  commands match the pin. Points projected at zero depth still differ, as
+  do rare extreme viewport shifts.
   The diagnostic data-ROM dump (`$1F` and aliases) fails the step explicitly.
 - **[DSP-4](src/cart/dsp4/mod.rs)** handles streamed road, window, lighting
   and sprite commands, including partial packets and raster replies across

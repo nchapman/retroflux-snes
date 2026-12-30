@@ -12,19 +12,38 @@ pub(super) fn word(n: i64) -> i64 {
     i64::from(n as i16)
 }
 
+/// Reciprocal of a divisor in 16384..32768 in half-scale Q15, rounded.
+/// Seeds are generated at steps of 128.
+fn seed(divisor: i64) -> i64 {
+    ((1 << 29) + divisor / 2) / divisor
+}
+
 /// Approximate the square root by interpolation between adjacent 1/64
 /// intervals in the normalized squared distance. Generate both endpoints
 /// arithmetically, and undo the even normalization shift only at the end.
 pub(super) fn radius(squared: i64) -> i64 {
-    if squared == 0 {
+    let sum = Scale::product(squared);
+    if sum.mantissa == 0 {
         return 0;
     }
-    let bits = 14 - i64::from(squared.ilog2() / 2);
-    let normalized = shift(squared, 2 * bits - 15);
+    let odd = (sum.exponent + 1) & 1;
+    let normalized = sum.mantissa >> odd;
+    // A wrapped, negative distance indexes backwards out of the square
+    // roots and into the reciprocal seeds stored before them.
+    let endpoint = |segment: i64| {
+        if segment < 0 {
+            seed((240 + segment) << 7)
+        } else {
+            (segment * 16_776_193).isqrt() // Just under 4096 squared.
+        }
+    };
     let segment = normalized >> 9;
-    let base = (segment << 24).isqrt();
-    let rise = ((segment + 1) << 24).isqrt() - base;
-    shift(base + ((rise * (normalized & 511)) >> 9), -bits)
+    let base = endpoint(segment);
+    let rise = endpoint(segment + 1) - base;
+    shift(
+        base + ((rise * (normalized & 511)) >> 9),
+        (sum.exponent + 1 + odd) / 2 - 8,
+    )
 }
 
 // Generate quarter-turn samples by complex multiplication, not a firmware
@@ -53,8 +72,9 @@ pub(super) fn trig(angle: i64) -> [i64; 2] {
     let i = magnitude >> 8;
     let s = QUARTER[64 - i.abs_diff(64)];
     let c = QUARTER[i.abs_diff(64)] * if i > 64 { -1 } else { 1 };
-    // First-order rotation through the low byte in radians (pi per unit in Q15).
-    let delta = ((magnitude & 255) as i64 * 205887) >> 16;
+    // First-order rotation through the low byte in radians (pi per unit in
+    // Q15). Pi is rounded up: 113 units give 355 and 226 give 710.
+    let delta = ((magnitude & 255) as i64 * 3217) >> 10;
     let sin = (s + mul(delta, c)).min(32767);
     let cos = c - mul(delta, s);
     [
@@ -77,7 +97,7 @@ pub(super) fn inverse(value: i64, exponent: i64) -> [i64; 2] {
     // Seed from the leading eight bits, then refine twice with the
     // Newton reciprocal recurrence q <- q(2 - d*q) in half-scale Q15.
     let divisor = normalized & !127;
-    let mut coefficient = ((1_i64 << 29) + divisor / 2) / divisor;
+    let mut coefficient = seed(divisor);
     for _ in 0..2 {
         coefficient = 2 * mul(coefficient, 32768 - mul(coefficient, normalized));
     }
@@ -101,6 +121,29 @@ impl Scale {
         }
     }
 
+    /// Normalize a double-width product, which wraps to 31 bits. One scale
+    /// loses the low half: a mantissa taken 11 bits up keeps only its
+    /// leading 11 bits.
+    pub fn product(n: i64) -> Self {
+        let mut scale = Self::integer(i64::from((n << 1) as i32) >> 1);
+        if scale.exponent == 11 {
+            scale.mantissa &= !15;
+        }
+        scale
+    }
+
+    /// The mantissa at a larger exponent. The nearest scale is 32767/32768
+    /// rather than one, the factor 12 bits down is lost, and factors
+    /// below one bit are zero.
+    pub fn aligned(self, exponent: i64) -> i64 {
+        match exponent - self.exponent {
+            1 => mul(self.mantissa >> 1, 32767),
+            12 => self.mantissa >> 15,
+            17.. => 0,
+            bits => self.mantissa >> bits,
+        }
+    }
+
     pub fn divide(self, denominator: i64) -> Self {
         let d = Self::integer(denominator);
         let [q, e] = inverse(d.mantissa, d.exponent);
@@ -111,7 +154,13 @@ impl Scale {
     }
 
     pub fn scaled(self, bits: i64) -> i64 {
-        shift(self.mantissa, self.exponent + bits).clamp(-32767, 32767)
+        let normal = Self::integer(self.mantissa);
+        match self.exponent + normal.exponent + bits {
+            0 => normal.mantissa,
+            // Scale factors below one bit are zero, not a sign extension.
+            ..=-16 => 0,
+            bits => shift(normal.mantissa, bits).clamp(-32767, 32767),
+        }
     }
 }
 
@@ -184,10 +233,10 @@ pub(super) fn transform(matrix: Matrix, point: Vector, transpose: bool) -> Vecto
 pub(super) fn gyrate([z, x, y]: Vector, [up, forward, left]: Vector) -> Vector {
     let [sy, cy] = trig(y);
     let [sx, cx] = trig(x);
-    let yaw = Scale::integer(up * cy - forward * sy).divide(cx).scaled(0);
+    let yaw = Scale::product(up * cy - forward * sy).divide(cx).scaled(0);
     // Normalize the sine separately to preserve precision near level flight.
     let sine = Scale::integer(sx);
-    let tilt = Scale::integer(up * cy + forward * sy);
+    let tilt = Scale::product(up * cy + forward * sy);
     let tangent = sine.divide(cx);
     let roll = Scale {
         mantissa: -mul(tilt.mantissa, tangent.mantissa),

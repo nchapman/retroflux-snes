@@ -28,9 +28,10 @@ impl Camera {
     fn axes(&self) -> [Vector; 3] {
         let [s, c] = trig(i64::from(self.azimuth));
         let [pitch, level] = trig(i64::from(self.zenith));
+        // Every component is a product, with 32767 standing in for one.
         [
-            [c, s, 0],
-            [mul(-s, level), mul(c, level), -pitch],
+            [mul(c, 32767), mul(s, 32767), 0],
+            [mul(-s, level), mul(c, level), mul(-pitch, 32767)],
             [mul(-s, pitch), mul(c, pitch), mul(level, 32767)],
         ]
     }
@@ -47,9 +48,11 @@ impl Camera {
         // Limit the ground ray to about 80 degrees from vertical to keep
         // its intersection finite; excess tilt moves the viewport instead.
         let height = Scale::integer(i64::from(self.eye[2]));
-        // For larger heights the usable cone narrows by roughly 0.018
-        // degrees per octave. Approximate the boundary linearly.
-        let limit = 14516 - (height.exponent * 16 / 5) as i16;
+        // The usable cone narrows with height by 16/5 of an angle unit per
+        // octave; two of the steps round up.
+        let octaves = -height.exponent;
+        let limit = 14516 + octaves * 16 / 5 + i64::from(matches!(octaves, 3 | 8));
+        let limit = limit as i16;
         self.clipped = zenith.clamp(1 - limit, limit);
         let [s, c] = trig(i64::from(azimuth));
         let [pitch, level] = trig(i64::from(self.clipped));
@@ -57,16 +60,19 @@ impl Camera {
         let cx = word(i64::from(self.eye[0]) + mul(ground, s));
         let cy = word(i64::from(self.eye[1]) - mul(ground, c));
         self.centre = [cx as i16, cy as i16];
-        // Small-angle tan and secant corrections for the clipped viewport.
-        let tilt = (i64::from(zenith - self.clipped) * 205887) >> 16;
-        let square = mul(tilt, tilt);
-        let shift = -mul(i64::from(focal), -tilt - mul(tilt, square) / 3);
-        self.raster_cos = (level + mul(level, square / 2)) as i16;
+        let (shift, stretch) = if self.clipped == zenith {
+            (0, 0)
+        } else {
+            let excess =
+                i64::from(zenith.max(-32767)) + i64::from(if zenith < 0 { limit } else { -limit });
+            viewport(excess)
+        };
+        let shift = -mul(i64::from(focal), shift);
+        self.raster_cos = (level + mul(level, stretch)) as i16;
         let mut horizon =
             Scale::integer(mul(i64::from(focal), i64::from(self.raster_cos))).divide(pitch);
         horizon.mantissa = -horizon.mantissa;
-        let horizon = horizon.scaled(15);
-        [shift, horizon, cx, cy]
+        [shift, horizon.scaled(15).max(-32767), cx, cy]
     }
 
     fn scale(&self, line: i64, unit: i64) -> [i64; 2] {
@@ -109,24 +115,40 @@ impl Camera {
             point[i] - screen
         });
         let bits = 1 + relative.map(exponent).into_iter().max().unwrap_or(0);
-        let direction = relative.map(|n| shift(n, -bits));
+        let direction = relative.map(|n| Scale::integer(n).aligned(bits));
         let dot = |axis: Vector| -> i64 { (0..3).map(|i| mul(direction[i], axis[i])).sum() };
-        let depth = (focal & 65535) + shift(word(-dot(normal)), bits);
+        let depth = (focal & 65535) + rescale(word(-dot(normal)), bits);
         let scale = Scale::integer(focal).divide(depth);
         let project = |axis| {
             let component = mul(word(dot(axis)), scale.mantissa);
-            let shift_bits = scale.exponent + 15 + bits;
-            // Guard-bit underflow clears the result rather than sign-extending -1.
-            if shift_bits < 0 && shift(component, shift_bits + 1) == -1 {
-                0
-            } else {
-                shift(component, shift_bits).clamp(-32767, 32767)
+            match scale.exponent + 15 + bits {
+                0 => component,
+                bits => rescale(component, bits).clamp(-32767, 32767),
             }
         };
-        [
-            project(horizontal.map(|n| mul(n, 32767))),
-            project(vertical),
-            scale.scaled(8),
-        ]
+        [project(horizontal), project(vertical), scale.scaled(8)]
     }
+}
+
+/// Shift a dot product out of its guard bit. Underflow clears a small
+/// negative result rather than sign-extending it to -1.
+fn rescale(n: i64, bits: i64) -> i64 {
+    if bits < 0 && shift(n, bits + 1) == -1 {
+        0
+    } else {
+        shift(n, bits)
+    }
+}
+
+/// Tangent and secant - 1 of the tilt past the clip limit, negated so the
+/// viewport shift rounds away from it. Both are Taylor series in quarter
+/// angle units, where one is pi/4: x + x^3/3 and x^2/2 + 5x^4/24.
+fn viewport(excess: i64) -> (i64, i64) {
+    let excess = if excess < 0 { excess } else { excess - 1 };
+    let x = word(!(excess << 2));
+    let square = mul(x, x);
+    (
+        mul(25736 + mul(mul(x, 5292), x), x),
+        mul(10106 + mul(square, 2598), square),
+    )
 }

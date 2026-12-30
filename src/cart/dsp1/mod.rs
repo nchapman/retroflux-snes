@@ -280,4 +280,68 @@ mod tests {
         issue(&mut dsp, 0x16, &[99, 23, 87]);
         assert_eq!(read(&mut dsp), [55, 66, 60]);
     }
+
+    fn answer<const N: usize>(dsp: &mut Dsp1, opcode: u8, words: &[i16]) -> [i16; N] {
+        issue(dsp, opcode, words);
+        read(dsp)
+    }
+
+    #[test]
+    fn trigonometry_interpolates_with_a_quantized_low_angle() {
+        let mut dsp = Dsp1::default();
+        assert_eq!(answer(&mut dsp, 0x04, &[113, -32768]), [-354, -32767]);
+        assert_eq!(answer(&mut dsp, 0x04, &[226, -32768]), [-709, -32767]);
+    }
+
+    #[test]
+    fn radius_wraps_a_large_squared_distance() {
+        let mut dsp = Dsp1::default();
+        assert_eq!(answer(&mut dsp, 0x28, &[5000, -3000, 700]), [5871]);
+        assert_eq!(answer(&mut dsp, 0x28, &[181, 0, 0]), [180]);
+        assert_eq!(answer(&mut dsp, 0x28, &[30000; 3]), [23504]);
+    }
+
+    #[test]
+    fn gyration_drops_tiny_corrections_and_wraps_large_ones() {
+        let mut dsp = Dsp1::default();
+        assert_eq!(answer(&mut dsp, 0x14, &[-1, 1, 0, 1, 0, 0]), [-1, 1, 0]);
+        let steep = [-18759, 31157, -30894, 27840, 30615, 16004];
+        assert_eq!(answer(&mut dsp, 0x14, &steep), [3427, -3945, -9803]);
+    }
+
+    #[test]
+    fn steep_cameras_shift_the_viewport_by_the_excess_tilt() {
+        let mut dsp = Dsp1::default();
+        let mut view = [707, 3918, 326, 32, 256, 2143, 16539];
+        assert_eq!(answer(&mut dsp, 0x02, &view), [50, -47, 1069, 2175]);
+        assert_eq!(answer(&mut dsp, 0x0e, &[0, -80]), [184, 6418]);
+        view[6] = -16539;
+        assert_eq!(answer(&mut dsp, 0x02, &view), [-49, 46, 343, 5661]);
+        assert_eq!(answer(&mut dsp, 0x0e, &[0, 80]), [1227, 1417]);
+    }
+
+    #[test]
+    fn viewport_shift_starts_just_past_the_clip_limit() {
+        let mut dsp = Dsp1::default();
+        let mut view = [0, 0, 24576, 0, -32768, 0, 14515];
+        assert_eq!(answer(&mut dsp, 0x02, &view), [0, 5935, 0, -32245]);
+        view[6] = 14517;
+        assert_eq!(answer(&mut dsp, 0x02, &view), [-1, 5932, 0, -32246]);
+        view[6] = -14516;
+        assert_eq!(answer(&mut dsp, 0x02, &view), [2, -5935, 0, 32247]);
+    }
+
+    #[test]
+    fn projection_aligns_and_underflows_each_component() {
+        let mut dsp = Dsp1::default();
+        // A vertical axis built from products.
+        let _: [i16; 4] = answer(&mut dsp, 2, &[2732, 1657, 501, 2038, 1209, 19248, -13226]);
+        assert_eq!(answer(&mut dsp, 6, &[1457, 1562, 54]), [91, -19, 91]);
+        // A depth offset too small to survive its guard bit.
+        let _: [i16; 4] = answer(&mut dsp, 2, &[3899, 1253, 620, 392, 1707, 9030, -6864]);
+        assert_eq!(answer(&mut dsp, 6, &[917, 306, 240]), [-2654, 1078, 255]);
+        // A tiny negative component beside a large one.
+        let _: [i16; 4] = answer(&mut dsp, 2, &[0, 0, 28337, 0, 25808, 0, 10947]);
+        assert_eq!(answer(&mut dsp, 6, &[-1, 2525, -17515]), [0, 32767, 319]);
+    }
 }
