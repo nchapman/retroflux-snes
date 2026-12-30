@@ -94,10 +94,19 @@ impl Board {
         usize::from(self.word(index)) | usize::from(self.regs[index + 2]) << 16
     }
 
+    /// `$2300` and `$2301`: the other processor's message and the requests.
+    #[inline]
+    fn message_flags(&self, index: usize) -> u8 {
+        if index == 0x100 {
+            (self.regs[9] & 0x5f) | (self.regs[0x100] & 0xa0)
+        } else {
+            (self.regs[0] & 15) | (self.regs[0x101] & 0xf0)
+        }
+    }
+
     fn read_port(&mut self, index: usize, cart: &Cartridge, internal: bool) -> u8 {
         match index {
-            0x100 => (self.regs[9] & 0x5f) | (self.regs[0x100] & 0xa0),
-            0x101 => (self.regs[0] & 15) | (self.regs[0x101] & 0xf0),
+            0x100 | 0x101 => self.message_flags(index),
             0x102 => {
                 // Reading H low latches both axes into the compare registers.
                 self.regs[0x102..0x104].copy_from_slice(&(self.horizontal / 4).to_le_bytes());

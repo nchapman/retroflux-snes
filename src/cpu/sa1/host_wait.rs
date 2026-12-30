@@ -189,12 +189,7 @@ fn follow(cpu: &mut Cpu, sys: &mut System, steps: &[Step], available: i32) -> us
 #[inline]
 fn shared(sys: &mut System, address: u32) -> [u8; 2] {
     let board = &mut sys.sa1.as_mut().unwrap().board;
-    if address & 0x40_f800 == 0x3000
-        && let Some(bytes) = board.iram[address as usize & 0x7ff..].first_chunk()
-    {
-        return *bytes;
-    }
-    [address, address + 1].map(|address| board.read(address, false, &sys.cart, 0))
+    board.host_poll(address, &sys.cart)
 }
 
 /// Execute one pass on a copy of the processor with the clock stopped.

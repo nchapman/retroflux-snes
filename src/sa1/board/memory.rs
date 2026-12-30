@@ -70,6 +70,20 @@ impl Board {
             )
     }
 
+    /// The word an S-CPU loop reads from an `address` it can poll.
+    #[cfg(not(feature = "trace"))]
+    #[inline]
+    pub(crate) fn host_poll(&mut self, address: u32, cart: &Cartridge) -> [u8; 2] {
+        match address & 0x40_ffff {
+            0x2300 => [0x100, 0x101].map(|index| self.message_flags(index)),
+            offset @ 0x3000..=0x37fe => {
+                let index = offset as usize & 0x7ff;
+                [self.iram[index], self.iram[index + 1]]
+            }
+            _ => [address, address + 1].map(|address| self.read(address, false, cart, 0)),
+        }
+    }
+
     #[inline(always)]
     fn window(&self, address: u32, secondary: bool) -> Window {
         let bank = (address >> 16) as u8;
@@ -201,21 +215,12 @@ impl Board {
         open: u8,
     ) -> (u8, bool) {
         match self.window(address, true) {
-            Window::Internal(index) if index < 0x800 => (self.iram[index], false),
             Window::Rom(index) => {
                 let index = self.rom_index(address, index, cart);
                 (cart.rom().get(index).copied().unwrap_or(0), true)
             }
             Window::Linear(index) => (self.bw_read(index, cart), false),
             _ => (self.fetch(address, true, cart, open, false), false),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn write_secondary(&mut self, address: u32, value: u8, cart: &mut Cartridge) {
-        match self.window(address, true) {
-            Window::Internal(index) if index < 0x800 => self.iram[index] = value,
-            _ => self.write(address, value, true, cart),
         }
     }
 

@@ -23,6 +23,13 @@ use crate::joypad::Joypad;
 use crate::ppu::Ppu;
 use crate::util::boxed_array;
 
+/// I-RAM offset of an SA-1 access. No register moves either of its 2 KiB
+/// windows, so skip the decoder.
+#[inline(always)]
+fn internal_ram(address: u32) -> Option<usize> {
+    matches!(address & 0x40_f800, 0 | 0x3000).then_some(address as usize & 0x7ff)
+}
+
 /// Whether a main CPU access through the SA-1 board reaches I-RAM or
 /// BW-RAM rather than the `$2200-$2FFF` register space. Memory words are
 /// charged in one step, like work RAM; register words go byte by byte.
@@ -600,7 +607,11 @@ impl System {
             // Snes9x af870e0 S9xSA1SetByte, unlike S9xSA1GetByte, does
             // not add bus cycles for stores on the secondary processor.
             let board = &mut self.sa1.as_mut().unwrap().board;
-            board.write_secondary(address, value, &mut self.cart);
+            if let Some(index) = internal_ram(address) {
+                board.iram[index] = value;
+                return;
+            }
+            board.write(address, value, true, &mut self.cart);
             self.clock.cycles += std::mem::take(&mut board.stream_cycles);
             return;
         }
@@ -612,6 +623,11 @@ impl System {
     #[inline]
     fn read_secondary(&mut self, address: u32) -> u8 {
         let board = &mut self.sa1.as_mut().unwrap().board;
+        if let Some(index) = internal_ram(address) {
+            let value = board.iram[index];
+            self.tick(bus::FAST);
+            return value;
+        }
         let (value, rom) = board.read_secondary(address, &self.cart, self.open_bus);
         self.clock.cycles += std::mem::take(&mut board.stream_cycles);
         self.tick(if rom {
@@ -641,6 +657,17 @@ impl System {
                 Wrap::None => 0xff_ffff,
             };
         if self.secondary || address & mask == mask {
+            // Any wrap falls on the last byte of a 256-byte page.
+            if self.secondary
+                && address & 0xff != 0xff
+                && let Some(index) = internal_ram(address)
+            {
+                let iram = &self.sa1.as_ref().unwrap().board.iram;
+                let bytes = [iram[index], iram[(index + 1) % iram.len()]];
+                self.open_bus = bytes[0];
+                self.tick(bus::FAST * 2);
+                return u16::from_le_bytes(bytes);
+            }
             let low = self.read_bus::<DATA>(address);
             self.open_bus = low;
             let high = self.read_bus::<DATA>(bus::next_byte_address(address, wrap));
