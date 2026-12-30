@@ -141,7 +141,7 @@ impl System {
     pub(crate) fn new(cart: Cartridge) -> Self {
         let pal = cart.pal();
         let mut system = Self {
-            clock: Clock::new(pal),
+            clock: Clock::new(pal, cart.render_start()),
             open_bus: 0,
             wram: boxed_array(WRAM_FILL),
             fill: boxed_array(0),

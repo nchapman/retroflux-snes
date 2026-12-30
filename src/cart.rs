@@ -8,12 +8,14 @@ mod dsp1;
 mod dsp2;
 mod dsp4;
 mod gsu;
+mod quirks;
 mod sdd1;
 mod seta;
 mod spc7110;
 mod srtc;
 
 use device::Device;
+use quirks::Quirks;
 
 use std::fmt;
 use std::sync::Arc;
@@ -75,6 +77,7 @@ pub(crate) struct Cartridge {
     slotted: bool,
     /// True when the header's region code selects the PAL video system.
     pal: bool,
+    quirks: Quirks,
     /// Bytes of the image that exist (rounded up to 8 KiB units).
     size: usize,
 }
@@ -203,6 +206,7 @@ impl Cartridge {
             sram_mask: sram_len.saturating_sub(1),
             sram_full_half,
             pal: header.pal,
+            quirks: header.quirks,
             size,
         })
     }
@@ -216,8 +220,15 @@ impl Cartridge {
         self.pal
     }
 
+    /// H-count at which this title's lines are rendered.
+    pub(crate) fn render_start(&self) -> i32 {
+        self.quirks.render_start
+    }
+
     pub(crate) fn sram_fill(&self) -> u8 {
-        if self.broadcast || self.device.is_seta() {
+        if let Some(fill) = self.quirks.sram_fill {
+            fill
+        } else if self.broadcast || self.device.is_seta() {
             0
         } else {
             crate::system::SRAM_FILL
@@ -639,6 +650,7 @@ struct Header {
     rom_size: u8,
     sram_size: u8,
     pal: bool,
+    quirks: Quirks,
 }
 
 impl Header {
@@ -655,12 +667,14 @@ impl Header {
                 rom_size: 0,
                 sram_size: 0,
                 pal: false,
+                quirks: Quirks::default(),
             };
         }
         let h = &rom[base..];
         let map_mode = h[0x15];
         let chip = h[0x16];
         let region = h[0x19];
+        let title = std::array::from_fn(|i| h[i]);
         Self {
             map_mode,
             chip,
@@ -668,6 +682,7 @@ impl Header {
             rom_size: h[0x17],
             sram_size: h[0x18].min(9),
             pal: (2..=12).contains(&region) || region == 18,
+            quirks: Quirks::find(&title, &rom[base - 14..base - 10]),
         }
     }
 

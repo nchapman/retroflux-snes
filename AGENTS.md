@@ -30,8 +30,10 @@ mise run lab -- --local retroflux.local.toml suite run --suite shared-snes --cas
 Always pair `--suite` with `--case`: IDs can repeat. `mise run verify` includes
 `shared-snes` alongside `ntsc`. See [shared replay and restore](suites/gameplay/README.md#shared-gameplay).
 Start at power-on. Find the first difference, add a failing test, fix the
-machine behavior and replay. Never special-case a game, weaken comparisons
-or change pins to make a test pass.
+machine behavior and replay. Never weaken comparisons or change pins to make
+a test pass. Special-case a title only when the pin does: add it to
+[`quirks.rs`](src/cart/quirks.rs) with a test, and never invent one to fit a
+recording.
 
 ## Done for the declared scope
 

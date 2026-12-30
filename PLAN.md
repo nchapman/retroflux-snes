@@ -137,5 +137,6 @@ locally. Compare from clean power-on, locate the first differing step and
 channel, then narrow it with a bounded trace of clock, scanline, owner,
 address, value and interrupt flags. Turn the smallest reproducer into a
 failing test. Fix shared machine behavior and rerun both adapters. Avoid
-per-title overrides, timing offsets fitted to recordings, and pin changes.
+timing offsets fitted to recordings and pin changes. Reproduce a per-title
+override only when the pin has the same one, in [`quirks.rs`](src/cart/quirks.rs).
 Only optimize after measuring the same release replay before and after.

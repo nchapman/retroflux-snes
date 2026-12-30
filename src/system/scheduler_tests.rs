@@ -195,6 +195,32 @@ fn sa1_memory_word_reads_reach_the_scanline_end_in_one_step() {
     }
 }
 
+#[test]
+fn a_title_can_move_the_point_where_lines_sample_their_registers() {
+    for (title, sample) in [(&b"NHL '94"[..], 32), (b"DESERT FIGHTER", 128), (b"", 512)] {
+        let mut rom = vec![0; 0x8000];
+        rom[0x7fc0..0x7fd6].fill(b' ');
+        rom[0x7fc0..0x7fc0 + title.len()].copy_from_slice(title);
+        rom[0x7ffd] = 0x80;
+        let mut sys = System::new(Cartridge::load(&rom).unwrap());
+        sys.power_on();
+        for reset in [false, true] {
+            if reset {
+                sys.soft_reset();
+            }
+            sys.tick(0); // Reset can leave the first render already due.
+            // Scroll once just before the sample and once just after it.
+            advance_to(&mut sys, H_MAX);
+            sys.tick(sample - 1 - sys.clock.cycles);
+            sys.ppu.bg[0].h_offset = 5;
+            sys.tick(1);
+            sys.ppu.bg[0].h_offset = 9;
+            advance_to(&mut sys, H_MAX);
+            assert_eq!(sys.ppu.line_data[0].bg[0].h_offset, 5, "{sample} {reset}");
+        }
+    }
+}
+
 #[cfg(feature = "profile")]
 #[test]
 fn profile_counts_transferred_bytes_when_hdma_aborts_dma() {

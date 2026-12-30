@@ -106,8 +106,8 @@ fn running_v2_state_matches_original_wire_image() {
 
 #[test]
 fn scheduler_tags_and_dsp_fields_keep_their_wire_widths() {
-    use crate::clock::{Clock, Event};
-    let mut clock = Clock::new(false);
+    use crate::clock::{Clock, Event, RENDER_START};
+    let mut clock = Clock::new(false, RENDER_START);
     clock.cycles = -2;
     clock.absolute = 0x0807_0605_0403_0201;
     clock.event = Event::HdmaInit;
@@ -581,4 +581,52 @@ fn gsu_snapshot_preserves_a_prefetched_instruction_and_line_budget() {
     digest.copy_from_slice(blake3::hash(body).as_bytes());
     assert!(core.unserialize(&bad).is_err());
     assert!(capture(&core) == completed);
+}
+
+#[test]
+fn a_moved_render_event_survives_restore_only_at_its_own_position() {
+    use crate::clock::{Event, RENDER_START};
+    let load = |title: &[u8]| {
+        let mut rom = vec![0; 0x8000];
+        rom[..2].copy_from_slice(&[0x80, 0xfe]); // BRA -2
+        rom[0x7fc0..0x7fd6].fill(b' ');
+        rom[0x7fc0..0x7fc0 + title.len()].copy_from_slice(title);
+        rom[0x7ffd] = 0x80;
+        Core::load(Content::Bytes(&rom)).unwrap()
+    };
+    let mut live = load(b"NHL '94");
+    let mut plain = load(b"");
+    assert_eq!(live.state_bytes(), plain.state_bytes());
+
+    // Reset starts past an early render position; its vector fetch catches up.
+    let cold = capture(&live);
+    live.unserialize(&cold).unwrap();
+    assert!(cold == capture(&live));
+    for core in [&mut live, &mut plain] {
+        core.system.run_frame(&mut core.cpu);
+        core.system.drain_audio(|_| ());
+        while core.system.clock.event != Event::Render {
+            core.system.tick(2);
+        }
+    }
+    assert_eq!(live.system.clock.next_event, 32);
+    assert_eq!(plain.system.clock.next_event, RENDER_START);
+
+    let before = capture(&live);
+    let finish = |core: &mut Core| {
+        core.system.run_frame(&mut core.cpu);
+        core.system.drain_audio(|_| ());
+        capture(core)
+    };
+    let after = finish(&mut live);
+    live.unserialize(&before).unwrap();
+    assert!(before == capture(&live));
+    assert!(after == finish(&mut live));
+
+    live.unserialize(&before).unwrap();
+    live.system.clock.next_event = RENDER_START;
+    let misplaced = capture(&live);
+    live.unserialize(&before).unwrap();
+    assert!(live.unserialize(&misplaced).is_err());
+    assert!(before == capture(&live));
 }

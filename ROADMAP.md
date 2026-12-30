@@ -51,6 +51,12 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   scanline budget. Cache fills, pixel writes and bus contention are not
   cycle-accurate. No title-specific timing adjustments are applied. Neutral
   launches do not validate later gameplay or special peripherals.
+- **[Title overrides](src/cart/quirks.rs)** follow the pin for the line render
+  position and initial RAM contents of 15 games. Lines sample their registers
+  once, so mid-line effects still differ from hardware. Only NHL '94 has a
+  gameplay route. The pin's remaining overrides are not applied: Uniracers
+  object memory, Battle Grand Prix and Koryu no Mimi DMA timing, Circuit USA
+  sound timing, Hitomi 3 RAM size, Winter Gold and title-selected boards.
 - **Standalone Sufami Turbo base.** The SFC-ADX format signatures identify
   a supplied 256 KiB base cassette with empty slots. Its program only mirrors
   in the base banks. The two RAM windows overlap, with 32 KiB exported as

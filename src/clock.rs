@@ -12,7 +12,7 @@ pub(crate) const HBLANK_START: i32 = 1096;
 pub(crate) const HDMA_START: i32 = 1106;
 /// H-count of the HDMA init event (start of the line).
 pub(crate) const HDMA_INIT: i32 = 20;
-/// H-count of the line render event.
+/// H-count of the line render event, unless the cartridge overrides it.
 pub(crate) const RENDER_START: i32 = 512;
 /// H-count of the WRAM refresh stall.
 pub(crate) const WRAM_REFRESH: i32 = 538;
@@ -66,7 +66,7 @@ impl Event {
     /// H-count at which this event fires within the scanline.
     fn position(self, clock: &Clock) -> i32 {
         match self {
-            Event::Render => RENDER_START,
+            Event::Render => clock.render_start,
             Event::WramRefresh => clock.wram_refresh_pos,
             Event::HBlankStart => HBLANK_START,
             Event::HdmaStart => HDMA_START,
@@ -125,6 +125,8 @@ pub(crate) struct Clock {
     pub frame_end: bool,
     /// Frames completed since power-on.
     pub frame: u32,
+    /// H-count of the render event, fixed by the cartridge.
+    render_start: i32,
 }
 
 crate::state::tags!(Event {
@@ -146,7 +148,7 @@ crate::state::record!(Clock {
     irq_line,
     frame_end,
     frame,
-});
+} skip { render_start });
 
 impl Clock {
     pub(crate) fn valid(&self, pal: bool) -> bool {
@@ -159,7 +161,7 @@ impl Clock {
         let earliest = match self.event {
             Event::HdmaInit => 0,
             Event::Render => HDMA_INIT,
-            Event::WramRefresh => RENDER_START,
+            Event::WramRefresh => self.render_start,
             Event::HBlankStart => self.wram_refresh_pos.saturating_add(WRAM_REFRESH_CYCLES),
             Event::HdmaStart => HBLANK_START,
             Event::HMax => HDMA_START,
@@ -181,12 +183,12 @@ impl Clock {
     }
 
     /// Power-on state.
-    pub(crate) fn new(pal: bool) -> Self {
+    pub(crate) fn new(pal: bool, render_start: i32) -> Self {
         Self {
             cycles: RESET_CYCLES,
             absolute: u64::try_from(RESET_CYCLES).unwrap_or(0),
             event: Event::Render,
-            next_event: RENDER_START,
+            next_event: render_start,
             v: 0,
             v_max: field_lines(pal),
             h_max: H_MAX,
@@ -197,6 +199,7 @@ impl Clock {
             irq_line: false,
             frame_end: false,
             frame: 0,
+            render_start,
         }
     }
 
@@ -218,7 +221,7 @@ mod tests {
 
     #[test]
     fn events_follow_scanline_order() {
-        let mut clock = Clock::new(false);
+        let mut clock = Clock::new(false, RENDER_START);
         let mut seen = Vec::new();
         for _ in 0..7 {
             seen.push((clock.event, clock.next_event));
