@@ -1,6 +1,7 @@
 //! Bus-visible transfers and deadlines, driven by the scanline scheduler.
 
 use super::{Cartridge, System};
+use crate::bus::Wrap;
 use crate::clock::{H_MAX, HDMA_INIT, HDMA_START};
 
 fn machine() -> System {
@@ -133,6 +134,67 @@ fn reverse_dma_latches_the_new_scanline_and_defers_nmi_until_bus_release() {
     assert!(!sys.clock.nmi_pending);
 }
 
+fn sa1_machine() -> System {
+    let mut rom = vec![0; 0x8000];
+    rom[0x7fd5..0x7fd9].copy_from_slice(&[0x23, 0x35, 5, 8]);
+    rom[0x7ffd] = 0x80;
+    let mut sys = System::new(Cartridge::load(&rom).unwrap());
+    sys.power_on();
+    sys.poke(0x80, 0x2226); // Let the main CPU write BW-RAM.
+    sys
+}
+
+#[test]
+fn sa1_memory_words_land_whole_before_events_but_ports_go_byte_by_byte() {
+    // HDMA setup falls due between the bytes and reads the high byte as
+    // its line count.
+    for (address, lines) in [
+        (0x3000, 0xbb),    // I-RAM
+        (0x6000, 0xbb),    // BW-RAM window
+        (0x40_2200, 0xbb), // linear BW-RAM, not a port
+        (0x2400, 0x24),    // register space, still at its power-on value
+    ] {
+        for high_first in [false, true] {
+            let mut sys = sa1_machine();
+            for _ in 0..sys.clock.v_max {
+                advance_to(&mut sys, H_MAX);
+            }
+            sys.poke(0x18, 0x4301);
+            sys.poke(address as u8 + 1, 0x4302);
+            sys.poke((address >> 8) as u8, 0x4303);
+            sys.poke((address >> 16) as u8, 0x4304);
+            sys.poke(1, 0x420c);
+            sys.tick(HDMA_INIT - 6 - sys.clock.cycles);
+            if high_first {
+                sys.write_word_high_first(0xbbaa, address, Wrap::Bank);
+            } else {
+                sys.write_word(0xbbaa, address, Wrap::Bank);
+            }
+            let lines = if high_first { 0xbb } else { lines };
+            assert_eq!(sys.peek(0x430a), lines, "{address:06x} {high_first}");
+            assert_eq!(sys.read_word(address, Wrap::Bank), 0xbbaa);
+        }
+    }
+}
+
+#[test]
+fn sa1_memory_word_reads_reach_the_scanline_end_in_one_step() {
+    // The sound clock samples the overshoot at every scanline end.
+    for (address, access) in [(0x3000, 12), (0x6000, 16), (0x40_0000, 16)] {
+        let mut read = sa1_machine();
+        let mut whole = sa1_machine();
+        for _ in 0..64 {
+            for sys in [&mut read, &mut whole] {
+                advance_to(sys, H_MAX - access / 2);
+            }
+            read.read_word(address, Wrap::Bank);
+            whole.tick(access);
+            assert_eq!(read.clock, whole.clock);
+            assert_eq!(read.apu.bus.now, whole.apu.bus.now, "{address:06x}");
+        }
+    }
+}
+
 #[cfg(feature = "profile")]
 #[test]
 fn profile_counts_transferred_bytes_when_hdma_aborts_dma() {
@@ -163,7 +225,6 @@ fn profile_counts_transferred_bytes_when_hdma_aborts_dma() {
 #[cfg(feature = "profile")]
 #[test]
 fn profile_counts_split_words_once_and_excludes_fetches() {
-    use crate::bus::Wrap;
     let mut sys = machine();
     crate::profile::reset();
     sys.write_word(123, 0xfff, Wrap::Bank);

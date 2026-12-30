@@ -23,6 +23,13 @@ use crate::joypad::Joypad;
 use crate::ppu::Ppu;
 use crate::util::boxed_array;
 
+/// Whether a main CPU access through the SA-1 board reaches I-RAM or
+/// BW-RAM rather than the `$2200-$2FFF` register space. Memory words are
+/// charged in one step, like work RAM; register words go byte by byte.
+fn sa1_memory(address: u32) -> bool {
+    address & 0x40_f000 != 0x2000
+}
+
 /// Count bus attempts, including open-bus reads and ignored writes. Only
 /// bank mirrors collapse; aliases within the register space stay distinct.
 #[cfg(feature = "registers")]
@@ -580,10 +587,7 @@ impl System {
                 Wrap::Bank => 0xffff,
                 Wrap::None => 0xff_ffff,
             };
-        if self.secondary
-            || address & mask == mask
-            || (self.sa1.is_some() && matches!(self.target(address), Target::Sa1(_)))
-        {
+        if self.secondary || address & mask == mask {
             let low = self.read_bus::<DATA>(address);
             self.open_bus = low;
             let high = self.read_bus::<DATA>(bus::next_byte_address(address, wrap));
@@ -606,6 +610,12 @@ impl System {
                 let value = self.cart.sram_read_word(index);
                 self.charge(address, 2);
                 value
+            }
+            Target::Sa1(addr) if sa1_memory(addr) => {
+                let low = self.sa1_port(addr, None);
+                let high = self.sa1_port(next, None);
+                self.charge(address, 2);
+                u16::from(low) | u16::from(high) << 8
             }
             Target::Ppu(_) if self.dma_active() => {
                 let low = self.read_bus::<DATA>(address);
@@ -660,10 +670,7 @@ impl System {
                 Wrap::Bank => 0xffff,
                 Wrap::None => 0xff_ffff,
             };
-        if self.secondary
-            || address & mask == mask
-            || (self.sa1.is_some() && matches!(self.target(address), Target::Sa1(_)))
-        {
+        if self.secondary || address & mask == mask {
             let next = bus::next_byte_address(address, wrap);
             if !high_first {
                 self.write(value as u8, address);
@@ -698,6 +705,11 @@ impl System {
             Target::Sram(index) => {
                 self.cart.sram_write(index, low);
                 self.cart.sram_write(index + 1, high);
+                self.charge(address, 2);
+            }
+            Target::Sa1(addr) if sa1_memory(addr) => {
+                self.sa1_port(addr, Some(low));
+                self.sa1_port(next, Some(high));
                 self.charge(address, 2);
             }
             Target::Ppu(reg) if self.dma_active() => {
