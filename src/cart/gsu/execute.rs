@@ -2,18 +2,40 @@
 
 use super::{ALT, CARRY, CBR, CFGR, GO, Gsu, IRQ, OVERFLOW, PBR, RAMBR, ROMBR, SIGN, WITH, ZERO};
 
+type Handler = fn(&mut Gsu, &[u8], &mut [u8]);
+
+macro_rules! handlers {
+    ($($high:literal)+) => {
+        [$(handlers!(@row $high; 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)),+]
+    };
+    (@row $high:literal; $($low:literal)+) => {
+        [$(Gsu::instruction_step::<{ $high * 16 + $low }> as Handler),+]
+    };
+}
+
+/// One specialized body per opcode. A single `match` compiles to a chain of
+/// range tests, which in-order hosts mispredict on most instructions.
+static HANDLERS: [Handler; 256] = {
+    let rows = handlers!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
+    let mut table = [rows[0][0]; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = rows[i / 16][i % 16];
+        i += 1;
+    }
+    table
+};
+
 impl Gsu {
+    #[inline(always)]
     fn flag(&mut self, bit: u16, set: bool) {
-        if set {
-            self.status |= bit;
-        } else {
-            self.status &= !bit;
-        }
+        self.status = self.status & !bit | u16::from(set) * bit;
     }
 
+    #[inline(always)]
     fn nz(&mut self, value: u16) {
-        self.flag(SIGN, value & 0x8000 != 0);
-        self.flag(ZERO, value == 0);
+        self.status =
+            self.status & !(SIGN | ZERO) | (value >> 15) * SIGN | u16::from(value == 0) * ZERO;
     }
 
     fn branch(&self, op: u8) -> bool {
@@ -66,15 +88,21 @@ impl Gsu {
         }
     }
 
-    /// R15 points one byte ahead of the instruction in the latch. A PC
-    /// write redirects future fetches, not the byte we just latched.
     #[inline(always)]
     pub(super) fn step(&mut self, rom: &[u8], ram: &mut [u8]) {
+        HANDLERS[usize::from(self.pipe)](self, rom, ram);
+    }
+
+    /// Execute `OP`, the instruction in the latch. R15 points one byte
+    /// ahead of it. A PC write redirects future fetches, not the byte we
+    /// just latched.
+    fn instruction_step<const OP: u8>(&mut self, rom: &[u8], ram: &mut [u8]) {
+        let op = OP;
         let pc = self.r[15];
         let src = self.r[usize::from(self.source & 15)];
-        let reg = self.pipe & 15;
+        let reg = op & 15;
         let rn = self.r[usize::from(reg)];
-        let op = self.advance(rom, ram);
+        self.advance(rom, ram);
         let alt = ((self.status & ALT) >> 8) as u8;
         let alt1 = alt & 1 != 0;
         let mut result = None;

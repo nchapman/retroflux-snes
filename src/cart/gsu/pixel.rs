@@ -56,16 +56,21 @@ impl Gsu {
         };
         let base = (usize::from(self.ports[SCBR]) * 1024).min(ram.len() - size);
         let row = base + tile * 8 * planes + y % 8 * 2;
-        let bit = 0x80 >> (x % 8);
+        // Bit planes are stored as adjacent byte pairs, 16 bytes apart.
+        let shift = 7 - x % 8;
         let mut result = 0;
-        for plane in 0..planes {
-            let byte = &mut ram[(row + plane / 2 * 16 + plane % 2) & 0x1ffff];
+        for pair in 0..planes / 2 {
+            let at = (row + pair * 16) & 0x1fffe;
+            let bytes = &mut ram[at..at + 2];
+            let word = u16::from_le_bytes([bytes[0], bytes[1]]) >> shift;
             if read {
-                result |= u16::from(*byte & bit != 0) << plane;
-            } else if color & (1 << plane) != 0 {
-                *byte |= bit;
+                result |= (word & 1 | word >> 7 & 2) << (pair * 2);
             } else {
-                *byte &= !bit;
+                let color = u16::from(color >> (pair * 2));
+                // Toggle only the bits which differ from the new color.
+                let change = (word ^ (color & 1 | (color & 2) << 7)) & 0x101;
+                let value = u16::from_le_bytes([bytes[0], bytes[1]]) ^ change << shift;
+                bytes.copy_from_slice(&value.to_le_bytes());
             }
         }
         result
