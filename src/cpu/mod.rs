@@ -23,7 +23,7 @@ pub(crate) const DECIMAL: u8 = 0x08;
 pub(crate) const OVERFLOW: u8 = 0x40;
 pub(crate) const NEGATIVE: u8 = 0x80;
 /// Memory/accumulator width select (status bit 5).
-const MEMORY: u8 = 0x20;
+pub(crate) const MEMORY: u8 = 0x20;
 /// Index register width select (status bit 4).
 const INDEX: u8 = 0x10;
 
@@ -377,7 +377,7 @@ impl Cpu {
             if opcode == 0xcb
                 || (!self.waiting_for_interrupt
                     && matches!(opcode, 0x10 | 0x30 | 0x90 | 0xb0 | 0xd0 | 0xf0)
-                    && matches!(pc.wrapping_sub(self.pc), 2..=5))
+                    && matches!(pc.wrapping_sub(self.pc), 2..=6))
             {
                 self.skip_wait(sys, budget.saturating_sub(sys.clock.absolute - start));
             }

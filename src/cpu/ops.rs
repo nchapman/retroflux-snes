@@ -259,7 +259,7 @@ pub(super) fn bit_flags<W: Word + Clone>(a: W, value: W) -> (W::Flag, W::Flag, W
     (negative, overflow, (a & value).is_zero())
 }
 
-fn bit(cpu: &mut Cpu, value: u16) {
+pub(super) fn bit(cpu: &mut Cpu, value: u16) {
     let (negative, overflow, zero) = if cpu.m() {
         bit_flags(cpu.a as u8, value as u8)
     } else {

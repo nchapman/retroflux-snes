@@ -36,6 +36,7 @@ impl Gsu {
         self.ports[CBR..CBR + 2].copy_from_slice(&(pc & 0xfff0).to_le_bytes());
     }
 
+    #[inline(always)]
     fn advance(&mut self, rom: &[u8], ram: &[u8]) -> u8 {
         let pc = self.r[15];
         self.r[15] = pc.wrapping_add(1);
@@ -67,9 +68,10 @@ impl Gsu {
 
     /// R15 points one byte ahead of the instruction in the latch. A PC
     /// write redirects future fetches, not the byte we just latched.
+    #[inline(always)]
     pub(super) fn step(&mut self, rom: &[u8], ram: &mut [u8]) {
         let pc = self.r[15];
-        let src = self.r[usize::from(self.source)];
+        let src = self.r[usize::from(self.source & 15)];
         let reg = self.pipe & 15;
         let rn = self.r[usize::from(reg)];
         let op = self.advance(rom, ram);
@@ -186,6 +188,7 @@ impl Gsu {
         self.status &= !(ALT | WITH);
     }
 
+    #[inline(always)]
     fn alu(&mut self, op: u8, alt: u8, a: u16, rn: u16) -> Option<u16> {
         let alt1 = alt & 1 != 0;
         let carry = u16::from(self.status & CARRY != 0);

@@ -77,6 +77,27 @@ impl Default for Gsu {
     }
 }
 
+/// Weighted clocks by fast multiplier, ALT prefix and opcode.
+static COSTS: [[[u8; 256]; 4]; 2] = {
+    let mut table = [[[2; 256]; 4]; 2];
+    let mut i = 0;
+    while i < 2048 {
+        let (fast, alt, op) = (i >> 10, i >> 8 & 3, i & 255);
+        let slow = match op {
+            0x30..=0x3b | 0x40..=0x4c | 0x9f | 0xef => true,
+            0x80..=0x8f => fast == 0,
+            0x90 | 0xdf => alt == 0,
+            0xa0..=0xaf | 0xf0..=0xff => alt == 1 || alt == 2,
+            _ => false,
+        };
+        if slow {
+            table[fast][alt][op] = 3;
+        }
+        i += 1;
+    }
+    table
+};
+
 impl Gsu {
     pub(super) fn valid(&self) -> bool {
         self.source < 16 && self.dest < 16 && self.ports[PBR] < 128 && self.ports[ROMBR] < 128
@@ -165,28 +186,32 @@ impl Gsu {
         // rate per line as NTSC unless the region is explicitly forced.
         let rate = 6_255_000u64 * 1364 / 21_477_272;
         let mut budget = ((rate << (self.ports[CLSR] & 1)) * 12 / 5) as i32;
+        // The program cannot reach CFGR, so the multiplier speed is fixed.
+        let costs = &COSTS[usize::from(self.ports[CFGR] >> 5 & 1)];
         while budget > 0 && self.status & GO != 0 {
-            budget -= self.cost();
+            let row = usize::from((self.status & ALT) >> 8);
+            budget -= i32::from(costs[row][usize::from(self.pipe)]);
             self.step(rom, ram);
         }
     }
 
-    fn cost(&self) -> i32 {
-        match self.pipe {
-            0x30..=0x3b | 0x40..=0x4c | 0x9f | 0xef => 3,
-            0x80..=0x8f if self.ports[CFGR] & 0x20 == 0 => 3,
-            0x90 | 0xdf if self.status & ALT == 0 => 3,
-            0xa0..=0xaf | 0xf0..=0xff if matches!(self.status & ALT, 0x100 | 0x200) => 3,
-            _ => 2,
-        }
-    }
-
+    #[inline(always)]
     fn cache_offset(&self, pc: u16) -> usize {
         let base = u16::from_le_bytes([self.ports[CBR], self.ports[CBR + 1]]);
         usize::from(pc.wrapping_sub(base))
     }
 
+    #[inline(always)]
     fn instruction(&mut self, pc: u16, rom: &[u8], ram: &[u8]) -> u8 {
+        let offset = self.cache_offset(pc);
+        if self.cached && offset < 512 && self.cache_lines & (1 << (offset / 16)) != 0 {
+            return self.ports[0x100 + offset];
+        }
+        self.instruction_uncached(pc, rom, ram)
+    }
+
+    #[inline(never)]
+    fn instruction_uncached(&mut self, pc: u16, rom: &[u8], ram: &[u8]) -> u8 {
         let bank = self.ports[PBR];
         let offset = self.cache_offset(pc);
         if !self.cached || offset >= 512 {
@@ -216,8 +241,9 @@ impl Gsu {
         rom[super::mirror(rom.len(), index)]
     }
 
+    #[inline(always)]
     fn store(&mut self, reg: u8, value: u16, rom: &[u8], ram: &[u8]) {
-        self.r[usize::from(reg)] = value;
+        self.r[usize::from(reg & 15)] = value;
         if reg == 14 {
             self.rom_byte = Self::fetch(self.ports[ROMBR], value, rom, ram);
         }

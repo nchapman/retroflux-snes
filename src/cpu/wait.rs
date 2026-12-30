@@ -2,8 +2,23 @@
 //! a scheduler or interrupt boundary to the normal interpreter. Tracing
 //! always executes every instruction and bus access.
 
-use super::{Cpu, MEMORY, ops};
+use super::{CARRY, Cpu, MEMORY, NEGATIVE, ZERO, ops};
 use crate::system::{PcWindow, System, Target};
+
+/// A loop that samples one memory operand until a flag changes.
+struct Poll {
+    load: u8,
+    address: u32,
+    /// Opcode and operand applied to the loaded value.
+    immediate: Option<(u8, u16)>,
+    branch: u8,
+    /// Bytes in the loop, all fetched on every iteration.
+    length: u16,
+    /// Internal cycles besides the taken branch.
+    penalty: i32,
+    #[cfg(feature = "profile")]
+    narrows: bool,
+}
 
 impl Cpu {
     pub(super) fn skip_wait(&mut self, sys: &mut System, remaining: u64) {
@@ -11,10 +26,15 @@ impl Cpu {
         if available < sys.cpu_mem_speed + 6 {
             return;
         }
-        let Some(PcWindow::Rom(base)) = sys.cpu_pc_window else {
-            return;
+        let code = match sys.cpu_pc_window {
+            Some(PcWindow::Rom(base)) => {
+                let start = (base + i64::from(self.pc)) as usize;
+                sys.cart.rom().get(start..)
+            }
+            Some(PcWindow::Wram(base)) => sys.wram.get(base + usize::from(self.pc)..),
+            _ => None,
         };
-        let Some(code) = sys.cart.rom().get((base + i64::from(self.pc)) as usize..) else {
+        let Some(code) = code else {
             return;
         };
         if self.waiting_for_interrupt {
@@ -54,74 +74,77 @@ impl Cpu {
             _ => {}
         }
 
-        let Some((address, length, branch, penalty, threshold)) = self.wram_loop(code) else {
+        let Some(poll) = self.memory_poll(code) else {
             return;
         };
-        if self.pc & 0xfff >= 0x1000 - length {
+        if self.pc & 0xfff >= 0x1000 - poll.length {
             return;
         }
-        // Only WRAM is sampled. Never speculate on a register read, or
-        // let a wide access straddle a mapping boundary. HDMA may have
-        // changed the value during the preceding branch, so sample anew.
-        let Target::Wram(index) = sys.target(address) else {
+        let bytes = if self.m() { 1 } else { 2 };
+        if bytes == 2 && poll.address & 0xfff == 0xfff {
             return;
+        }
+        // Never speculate on a read with effects, or let a wide access
+        // straddle a mapping boundary. HDMA may have changed the value
+        // during the preceding branch, so sample anew.
+        let sample = match sys.target(poll.address) {
+            Target::Wram(index) => [sys.wram[index], *sys.wram.get(index + 1).unwrap_or(&0)],
+            // The graphics processor runs only from scheduler events and
+            // S-CPU writes. Reading its high status byte acknowledges an
+            // interrupt, so leave a pending one to the interpreter.
+            #[cfg(not(feature = "registers"))]
+            Target::Device(port @ 0x3030) if sys.cart.is_gsu() && !sys.cart.device.irq() => [
+                sys.cart.device_read(port, 0),
+                sys.cart.device_read(port + 1, 0),
+            ],
+            _ => return,
         };
-        let (value, bytes) = if self.m() {
-            (u16::from(sys.wram[index]), 1)
-        } else if address & 0xfff != 0xfff {
-            (
-                u16::from_le_bytes([sys.wram[index], sys.wram[index + 1]]),
-                2,
-            )
+        let value = if bytes == 1 {
+            u16::from(sample[0])
         } else {
-            return;
+            u16::from_le_bytes(sample)
         };
-        let cross = self.e && self.pc & 0xff00 != (self.pc + length) & 0xff00;
-        let period = i32::from(length) * sys.cpu_mem_speed
-            + bytes * sys.speed(address)
-            + penalty
+        let cross = self.e && self.pc & 0xff00 != (self.pc + poll.length) & 0xff00;
+        let period = i32::from(poll.length) * sys.cpu_mem_speed
+            + bytes * sys.speed(poll.address)
+            + poll.penalty
             + 6
             + if cross { 6 } else { 0 };
-        let compare = matches!(code[0], 0xcd | 0xc5);
-        let accumulator = if self.m() { self.a & 0xff } else { self.a };
-        let zero = if compare {
-            accumulator == value
-        } else {
-            value == 0
+        if available < period {
+            return;
+        }
+
+        // Every iteration loads the same value and leaves the same
+        // registers. Fast relative fetches leave the latch alone.
+        let before = (self.a, self.p);
+        match poll.load {
+            0xc5 | 0xcd => ops::cmp_a(self, value),
+            0x24 | 0x2c => ops::bit(self, value),
+            _ => ops::lda(self, value),
+        }
+        let mut latch = value;
+        if let Some((opcode, operand)) = poll.immediate {
+            match opcode {
+                0xc9 => ops::cmp_a(self, operand),
+                0x29 => ops::and(self, operand),
+                _ => ops::bit_immediate(self, operand),
+            }
+            latch = operand;
+        }
+        let (flag, set) = match poll.branch {
+            0x10 => (NEGATIVE, false),
+            0x30 => (NEGATIVE, true),
+            0x90 => (CARRY, false),
+            0xb0 => (CARRY, true),
+            0xd0 => (ZERO, false),
+            _ => (ZERO, true),
         };
-        let taken = match (threshold, branch) {
-            (Some(limit), 0x90) => value < limit,
-            (Some(limit), 0xb0) => value >= limit,
-            (Some(limit), 0xf0) => value == limit,
-            (Some(limit), 0xd0) => value != limit,
-            (None, 0x10) if code[0] == 0xe2 => value < 0x80,
-            (None, 0x30) if code[0] == 0xe2 => value >= 0x80,
-            (None, 0xf0) => zero,
-            (None, 0xd0) => !zero,
-            _ => false,
-        };
-        if available < period || !taken {
+        if (self.p & flag != 0) != set {
+            (self.a, self.p) = before;
             return;
         }
         #[cfg(feature = "profile")]
-        profile_wait(
-            code[0],
-            threshold.is_some(),
-            branch,
-            bytes,
-            available / period,
-        );
-        // LDA and CMP each produce the same flags and register state on
-        // every iteration. Fast relative fetches leave the latch alone.
-        if compare {
-            ops::cmp_a(self, value);
-        } else {
-            ops::lda(self, value);
-        }
-        if let Some(limit) = threshold {
-            ops::cmp_a(self, limit);
-        }
-        let latch = threshold.unwrap_or(value);
+        profile_wait(&poll, bytes, available / period);
         sys.open_bus = if bytes == 1 {
             latch as u8
         } else {
@@ -130,56 +153,67 @@ impl Cpu {
         sys.tick_unchecked(available / period * period);
     }
 
-    fn wram_loop(&self, code: &[u8]) -> Option<(u32, u16, u8, i32, Option<u16>)> {
-        // A taken short branch has just refreshed the PC window. Verify
-        // the complete loop in that window, including the back edge.
-        let direct_penalty = if self.dp & 0xff == 0 { 0 } else { 6 };
-        // LDA dp; CMP #limit; branch back on the unsigned result. The
-        // accumulator width determines both load and immediate length.
-        let mut threshold = None;
-        let (address, length, branch, penalty) = match *code {
-            [0xa5, d, 0xc9, lo, branch, 0xfa, ..] if self.m() => {
-                threshold = Some(u16::from(lo));
-                (
-                    u32::from(self.dp.wrapping_add(u16::from(d))),
-                    6,
-                    branch,
-                    direct_penalty,
-                )
+    /// Decode `[SEP #M]; LDA/CMP/BIT memory; [CMP/AND/BIT #n]; Bcc` whose
+    /// branch returns to the current instruction. A taken short branch has
+    /// just refreshed the PC window, but the complete loop is verified
+    /// there, including the back edge.
+    fn memory_poll(&self, code: &[u8]) -> Option<Poll> {
+        let mut code = code.get(..9)?;
+        let (mut length, mut penalty) = (0, 0);
+        // After the first iteration M is already set. Repeating SEP costs
+        // one internal cycle but changes no state, and the load overwrites
+        // its operand latch.
+        let narrows = code[..2] == [0xe2, MEMORY];
+        if narrows {
+            if !self.m() {
+                return None;
             }
-            [0xa5, d, 0xc9, lo, hi, branch, 0xf9, ..] if !self.m() => {
-                threshold = Some(u16::from_le_bytes([lo, hi]));
-                (
-                    u32::from(self.dp.wrapping_add(u16::from(d))),
-                    7,
-                    branch,
-                    direct_penalty,
-                )
+            (code, length, penalty) = (&code[2..], 2, 6);
+        }
+        let load = code[0];
+        let address = match load {
+            0xa5 | 0xc5 | 0x24 => {
+                if self.dp & 0xff != 0 {
+                    penalty += 6;
+                }
+                length += 2;
+                let address = u32::from(self.dp.wrapping_add(u16::from(code[1])));
+                code = &code[2..];
+                address
             }
-            // SEP #M; LDA abs; BPL/BMI. After the first iteration M is
-            // already set. Repeating SEP costs one internal cycle but
-            // changes no state, and LDA overwrites its operand latch.
-            [0xe2, MEMORY, 0xad, lo, hi, branch @ (0x10 | 0x30), 0xf9, ..] if self.m() => (
-                u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi])),
-                7,
-                branch,
-                6,
-            ),
-            [0xad | 0xcd, lo, hi, branch, 0xfb, ..] => (
-                u32::from(self.db) << 16 | u32::from(u16::from_le_bytes([lo, hi])),
-                5,
-                branch,
-                0,
-            ),
-            [0xa5 | 0xc5, d, branch, 0xfc, ..] => (
-                u32::from(self.dp.wrapping_add(u16::from(d))),
-                4,
-                branch,
-                direct_penalty,
-            ),
+            0xad | 0xcd | 0x2c => {
+                length += 3;
+                let offset = u16::from_le_bytes([code[1], code[2]]);
+                code = &code[3..];
+                u32::from(self.db) << 16 | u32::from(offset)
+            }
             _ => return None,
         };
-        Some((address, length, branch, penalty, threshold))
+        // Only a load makes the immediate operation repeatable.
+        let mut immediate = None;
+        if matches!(load, 0xa5 | 0xad) && matches!(code[0], 0xc9 | 0x29 | 0x89) {
+            let (operand, size) = if self.m() {
+                (u16::from(code[1]), 2)
+            } else {
+                (u16::from_le_bytes([code[1], code[2]]), 3)
+            };
+            immediate = Some((code[0], operand));
+            length += size as u16;
+            code = &code[size..];
+        }
+        let branch = code[0];
+        length += 2;
+        let returns = i16::from(*code.get(1)? as i8) == -(length as i16);
+        (returns && matches!(branch, 0x10 | 0x30 | 0x90 | 0xb0 | 0xd0 | 0xf0)).then_some(Poll {
+            load,
+            address,
+            immediate,
+            branch,
+            length,
+            penalty,
+            #[cfg(feature = "profile")]
+            narrows,
+        })
     }
 
     // LDA $4212 (absolute or long); BPL/BMI. Only VBlank controls
@@ -295,14 +329,14 @@ impl Cpu {
 }
 
 #[cfg(feature = "profile")]
-fn profile_wait(opcode: u8, threshold: bool, branch: u8, bytes: i32, iterations: i32) {
+fn profile_wait(poll: &Poll, bytes: i32, iterations: i32) {
     use crate::profile::{self, CpuCompare, CpuFolded, CpuLoad, CpuThreshold, CpuWram, DataRead};
 
     let loops = iterations as u64;
-    let pattern = if threshold {
-        profile::cpu_opcode(0xc9, loops);
+    let pattern = if let Some((opcode, _)) = poll.immediate {
+        profile::cpu_opcode(opcode, loops);
         CpuThreshold
-    } else if matches!(opcode, 0xcd | 0xc5) {
+    } else if matches!(poll.load, 0xcd | 0xc5) {
         CpuCompare
     } else {
         CpuLoad
@@ -310,10 +344,10 @@ fn profile_wait(opcode: u8, threshold: bool, branch: u8, bytes: i32, iterations:
     profile::add(pattern, loops);
     profile::add(CpuWram, loops);
     profile::add(CpuFolded, loops);
-    if opcode == 0xe2 {
-        profile::cpu_opcode(0xad, loops);
+    if poll.narrows {
+        profile::cpu_opcode(0xe2, loops);
     }
-    profile::cpu_opcode(opcode, loops);
-    profile::cpu_opcode(branch, loops);
+    profile::cpu_opcode(poll.load, loops);
+    profile::cpu_opcode(poll.branch, loops);
     profile::add(DataRead, loops * bytes as u64);
 }

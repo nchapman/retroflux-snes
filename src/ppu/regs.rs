@@ -369,7 +369,8 @@ impl Ppu {
     /// `$2118`/`$2119`: VRAM data writes. Outside blanking the write is
     /// dropped but, like the reference, the address advances as if the
     /// write had landed.
-    fn write_vram(&mut self, value: u8, high: bool, v: u32, screen_height: u32) {
+    #[inline]
+    pub(crate) fn write_vram(&mut self, value: u8, high: bool, v: u32, screen_height: u32) {
         if self.block_invalid_vram && !self.forced_blanking && v < screen_height + 1 {
             self.step_vram_address(high);
             return;

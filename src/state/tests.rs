@@ -542,6 +542,55 @@ fn pal_fields_give_the_gsu_and_apu_all_312_scanlines() {
     assert!(core.unserialize(&bad).is_err());
 }
 
+/// Both processors run while the S-CPU spins in work RAM on the status
+/// register, whose high byte also acknowledges the STOP interrupt.
+#[cfg(not(feature = "trace"))]
+#[test]
+fn polling_the_gsu_status_matches_single_steps() {
+    for (code, wide, expected) in [
+        (
+            &[0xad, 0x30, 0x30, 0x29, 0x20, 0xd0, 0xf9, 0xdb][..],
+            false,
+            0x7e_3007,
+        ),
+        (&[0x2c, 0x30, 0x30, 0xd0, 0xfb, 0xdb][..], true, 0x7e_3005),
+    ] {
+        let build = || {
+            let mut core = enhanced(0x20, 0x14);
+            let (sys, cpu) = (&mut core.system, &mut core.cpu);
+            sys.cart.sram_mut()[0x10000..0x10800].fill(1); // NOPs, then STOP
+            sys.cart.sram_mut()[0x10800] = 0;
+            sys.wram[0x3000..0x3000 + code.len()].copy_from_slice(code);
+            cpu.set_pc_base(sys, 0x7e_3000);
+            cpu.p |= crate::cpu::IRQ_DISABLE;
+            if wide {
+                cpu.e = false;
+                cpu.p &= !crate::cpu::MEMORY;
+            }
+            cpu.a = 0x20;
+            sys.poke(0x71, 0x3034);
+            sys.poke(8, 0x303a);
+            sys.poke(0, 0x301f);
+            core
+        };
+        let (mut batch, mut single) = (build(), build());
+        for budget in [1, 97, 1000, 1364, 5000, 40_000] {
+            let deadline = single.system.clock.absolute + budget;
+            batch.cpu.run(&mut batch.system, budget);
+            while single.system.clock.absolute < deadline && !single.cpu.halted {
+                single.cpu.run(&mut single.system, 1);
+            }
+            assert_eq!(batch.cpu, single.cpu, "budget {budget}");
+            assert!(capture(&batch) == capture(&single), "budget {budget}");
+        }
+        assert!(batch.cpu.halted);
+        assert_eq!(
+            u32::from(batch.cpu.pb) << 16 | u32::from(batch.cpu.pc),
+            expected
+        );
+    }
+}
+
 #[test]
 fn gsu_snapshot_preserves_a_prefetched_instruction_and_line_budget() {
     let mut core = enhanced(0x20, 0x14);

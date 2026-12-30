@@ -1368,6 +1368,52 @@ fn direct_threshold_waits_match_single_steps_at_deadlines() {
     }
 }
 
+#[test]
+fn masked_and_sign_polls_match_single_steps_in_rom_and_work_ram() {
+    let loops: [(&[u8], u8); 8] = [
+        (&[0xad, 0x20, 0x01, 0x30, 0xfb], 0x80), // LDA abs; BMI
+        (&[0xa5, 0x20, 0x10, 0xfc], 0x7f),       // LDA dp; BPL
+        (&[0x2c, 0x20, 0x01, 0xd0, 0xfb], 0xff), // BIT abs; BNE
+        (&[0x24, 0x20, 0x30, 0xfc], 0xc0),       // BIT dp; BMI
+        (&[0xad, 0x20, 0x01, 0x29, 0x20, 0xd0, 0xf9], 0xff), // AND #; BNE
+        (&[0xad, 0x20, 0x01, 0x89, 0x20, 0xf0, 0xf9], 0x5f), // BIT #; BEQ
+        (&[0xad, 0x20, 0x01, 0xc9, 0x02, 0xd0, 0xf9], 0x55), // CMP #; BNE
+        (&[0xa5, 0x20, 0x29, 0x20, 0xf0, 0xfa], 0x5f),
+    ];
+    for (code, value) in loops {
+        for pc in [0x80fb, 0x80_8000, 0x7e_3000, 0x7e_30fc] {
+            check_batch(
+                pc,
+                code,
+                |cpu, sys| {
+                    if pc >= 0x7e_0000 {
+                        let at = pc as usize & 0xffff;
+                        sys.wram[at..at + code.len()].copy_from_slice(code);
+                    }
+                    cpu.dp = 0x100;
+                    sys.wram[0x120] = value;
+                    sys.clock.nmi_pending = true;
+                    sys.clock.nmi_trigger_pos = sys.clock.cycles + 2990;
+                },
+                &[1, 73, 246, 301, 800, 2000],
+            );
+        }
+    }
+    // Native width: LDA abs; AND #$0120; BNE from work RAM.
+    let code = [0xad, 0x20, 0x01, 0x29, 0x20, 0x01, 0xd0, 0xf8];
+    check_batch(
+        0x7e_3000,
+        &code,
+        |cpu, sys| {
+            sys.wram[0x3000..0x3008].copy_from_slice(&code);
+            cpu.e = false;
+            cpu.p &= !MEMORY;
+            sys.wram[0x121] = 1;
+        },
+        &[1, 246, 301, 800, 5000],
+    );
+}
+
 #[cfg(not(feature = "trace"))]
 #[test]
 fn threshold_wait_resamples_and_leaves_the_immediate_on_the_bus() {
@@ -1543,7 +1589,7 @@ fn wait_shortcut_rejects_io_crossings_and_other_branches() {
         (0x8000, [0xad, 0xff, 0x1f, 0xd0, 0xfb]),
         (0x8ffb, [0xad, 0x10, 0, 0xd0, 0xfb]),
         (0x8000, [0xad, 0x10, 0, 0xd0, 0xfa]),
-        (0x8000, [0xad, 0x10, 0, 0x10, 0xfb]),
+        (0x8000, [0xad, 0x10, 0, 0x50, 0xfb]),
         (0x8000, [0xce, 0x10, 0, 0xd0, 0xfb]),
     ] {
         let (mut cpu, mut sys) = wait_machine(pc, &code);

@@ -322,8 +322,34 @@ impl System {
             u32::from(a_bank) << 16 | u32::from(a_address),
             b_address,
         );
-        for (index, _) in (0..count).enumerate() {
+        let to_vram = !reverse
+            && inc == 1
+            && decoder.is_none()
+            && offsets
+                .iter()
+                .all(|&o| matches!(b_address.wrapping_add(o as u8), 0x18 | 0x19));
+        let mut index = 0;
+        while index < count as usize {
+            #[cfg(not(any(feature = "trace", feature = "registers")))]
+            if to_vram {
+                let a_bus = u32::from(a_bank) << 16 | u32::from(address);
+                let ports = offsets.iter().map(|&o| b_address + o as u8);
+                let moved = self.dma_vram_burst(
+                    a_bus,
+                    count as usize - index,
+                    ports.cycle().skip(index % offsets.len()),
+                );
+                if moved != 0 {
+                    let c = &mut self.dma.channels[channel];
+                    c.count = c.count.wrapping_sub(moved as u16);
+                    c.a_address = c.a_address.wrapping_add(moved as u16);
+                    address = address.wrapping_add(moved as u16);
+                    index += moved;
+                    continue;
+                }
+            }
             let offset = offsets[index % offsets.len()];
+            index += 1;
             self.in_wram_dma = decoder.is_none() && uses_wram(a_bank, address);
             let a_bus = u32::from(a_bank) << 16 | u32::from(address);
             let b_bus = 0x2100 + u16::from(b_address) + u16::from(offset);
@@ -332,7 +358,7 @@ impl System {
                 self.dma_poke(value, a_bus);
             } else {
                 let value = match &mut decoder {
-                    Some(stream) => stream.byte(self.cart.rom(), index),
+                    Some(stream) => stream.byte(self.cart.rom(), index - 1),
                     None => self.dma_peek(if stream { 0x4800 } else { a_bus }),
                 };
                 self.dma_write_ppu(value, b_bus);
@@ -348,6 +374,53 @@ impl System {
             }
         }
         self.dma_finish();
+    }
+
+    /// Copy plain memory to the VRAM ports up to the next scheduler event,
+    /// where the byte loop takes over. Nothing can observe or interrupt
+    /// these bytes. Returns the number of bytes moved, possibly none.
+    #[cfg(not(any(feature = "trace", feature = "registers")))]
+    fn dma_vram_burst(
+        &mut self,
+        a_bus: u32,
+        remaining: usize,
+        ports: impl Iterator<Item = u8>,
+    ) -> usize {
+        #[cfg(test)]
+        if tests::BYTE_LOOP.get() {
+            return 0;
+        }
+        let room =
+            (i64::from(self.clock.next_event) - i64::from(self.clock.cycles) - 1) / i64::from(SLOW);
+        // Every board maps memory in units of at least 4 KiB.
+        let page = 0x1000 - (a_bus as usize & 0xfff);
+        let n = remaining.min(page).min(room.max(0) as usize);
+        if n < 2 || self.dma.hdma_ran_in_dma != 0 {
+            return 0;
+        }
+        let source = match self.target(a_bus) {
+            Target::Wram(i) => self.wram.get(i..i + n),
+            Target::Sram(i) => {
+                let start = i & self.cart.sram_mask();
+                (start + n - 1 <= self.cart.sram_mask())
+                    .then(|| self.cart.sram().get(start..start + n))
+                    .flatten()
+            }
+            Target::Rom(i) if i + n <= self.cart.size() => self.cart.rom().get(i..i + n),
+            _ => None,
+        };
+        let Some(source) = source else {
+            return 0;
+        };
+        let (v, height) = (self.clock.v, self.screen_height());
+        for (&value, port) in source.iter().zip(ports) {
+            self.fill[0x2100 + usize::from(port)] = value;
+            self.ppu.write_vram(value, port == 0x19, v, height);
+        }
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::DmaBytes, n as u64);
+        self.tick_unchecked(n as i32 * SLOW);
+        n
     }
 
     fn dma_finish(&mut self) {
@@ -630,6 +703,77 @@ impl System {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Move every byte through the general loop.
+        pub(super) static BYTE_LOOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Transfers that cross pages, lines and HDMA must not depend on how
+    /// many bytes move at a time.
+    #[test]
+    fn vram_bursts_match_the_byte_loop() {
+        let run = |byte_loop, mode: u8, port: u8, source: u32, count: u16| {
+            BYTE_LOOP.set(byte_loop);
+            let mut rom: Vec<u8> = (0..0x1_0000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
+            rom[0x7fc0..0x7fe0].fill(0);
+            let mut sys = System::new(crate::cart::Cartridge::load(&rom).unwrap());
+            sys.power_on();
+            for (i, byte) in sys.wram.iter_mut().enumerate() {
+                *byte = (i * 5 + (i >> 8)) as u8;
+            }
+            sys.poke(0x80, 0x2100);
+            sys.poke(if port == 0x18 { 0x80 } else { 0x84 }, 0x2115);
+            let [low, high, bank, _] = source.to_le_bytes();
+            let [count_low, count_high] = count.to_le_bytes();
+            for (reg, value) in [
+                (0x4300, mode),
+                (0x4301, port),
+                (0x4302, low),
+                (0x4303, high),
+                (0x4304, bank),
+                (0x4305, count_low),
+                (0x4306, count_high),
+                // Channel 1 HDMA interrupts the transfer on every line.
+                (0x4310, 0),
+                (0x4311, 0x21),
+                (0x4312, 0),
+                (0x4313, 0x10),
+                (0x4314, 0x7e),
+            ] {
+                sys.dma.write_register(value, reg);
+            }
+            sys.poke(2, 0x420c);
+            sys.write(1, 0x420b);
+            BYTE_LOOP.set(false);
+            let c = &sys.dma.channels[0];
+            let registers = (c.count, c.a_address, sys.clock.cycles, sys.clock.absolute);
+            (
+                registers,
+                sys.clock.v,
+                sys.ppu.vram.to_vec(),
+                sys.fill.to_vec(),
+            )
+        };
+        for (mode, port, source, count) in [
+            (1, 0x18, 0x7e_2ff1, 0x3003),
+            (1, 0x18, 0x00_1ff0, 0x0040), // leaves low WRAM for registers
+            (0, 0x19, 0x7f_fff0, 0x0100), // wraps within the bank
+            (2, 0x18, 0x00_8123, 0x0801),
+            (5, 0x18, 0x01_fff0, 0x0100),
+        ] {
+            assert!(
+                run(false, mode, port, source, count) == run(true, mode, port, source, count),
+                "mode {mode} port {port:02x} source {source:06x}"
+            );
+        }
+        // Guard against comparing two empty transfers.
+        assert!(
+            run(false, 1, 0x18, 0x7e_2ff1, 0x3003).2[..0x2000]
+                .iter()
+                .any(|&b| b != 0)
+        );
+    }
 
     /// Start HDMA on channel 0 in `mode`, reading `table` from Work RAM
     /// at `$7E:1000` into `$2118`, then run one line's transfer with the
