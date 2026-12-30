@@ -1,4 +1,6 @@
 //! Profile verified Lab routes. Sample mode uses a line-oriented stdin handshake.
+mod archive;
+
 use std::io::{self, BufRead, Read, Write};
 use std::time::Instant;
 
@@ -237,8 +239,7 @@ fn selection(input: &mut impl BufRead, options: &Options) -> Result<Vec<Route>, 
 
 fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result<(), CoreError> {
     for route in selection(&mut input, &options)? {
-        let (rom, script) =
-            route.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+        let (rom, script) = route.load(|path| archive::read(path, LIMITS.max_content))?;
         let content = Content::Bytes(&rom);
         if Core::load(content)?.region() != Region::Ntsc {
             return Err("expected NTSC cartridge".into());
