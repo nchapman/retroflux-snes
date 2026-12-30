@@ -367,6 +367,14 @@ impl Cpu {
             // at individual S-CPU instruction boundaries, even during WAI.
             if SA1 {
                 sa1::run(sys);
+                #[cfg(not(feature = "trace"))]
+                if (opcode & 0x1f == 0x10 || matches!(opcode, 0x80 | 0xcb))
+                    && pc.wrapping_sub(self.pc) < 24
+                {
+                    let remaining = budget.saturating_sub(sys.clock.absolute - start);
+                    let available = self.batch_budget(sys, remaining);
+                    sa1::host_wait::replay(self, sys, available);
+                }
                 continue;
             }
             #[cfg(feature = "profile")]

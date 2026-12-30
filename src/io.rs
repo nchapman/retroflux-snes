@@ -180,24 +180,26 @@ impl System {
                 }
                 byte | self.open_bus & 0x7f
             }
-            0x4212 => {
-                let vblank_line = self.screen_height() + crate::clock::FIRST_VISIBLE_LINE;
-                let mut byte = 0;
-                if self.clock.v >= vblank_line && self.clock.v < vblank_line + 3 {
-                    byte = 1;
-                }
-                if self.clock.cycles < HBLANK_END || self.clock.cycles >= crate::clock::HBLANK_START
-                {
-                    byte |= 0x40;
-                }
-                if self.clock.v >= vblank_line {
-                    byte |= 0x80;
-                }
-                byte | self.open_bus & 0x3e
-            }
+            0x4212 => self.beam_status(self.clock.cycles) | self.open_bus & 0x3e,
             0x4213..=0x421f => self.fill[usize::from(reg)],
             _ => self.open_bus,
         }
+    }
+
+    /// The bits that `$4212` drives when read `cycles` into this line.
+    pub(crate) fn beam_status(&self, cycles: i32) -> u8 {
+        let vblank_line = self.screen_height() + crate::clock::FIRST_VISIBLE_LINE;
+        let mut byte = 0;
+        if self.clock.v >= vblank_line && self.clock.v < vblank_line + 3 {
+            byte = 1;
+        }
+        if !(HBLANK_END..crate::clock::HBLANK_START).contains(&cycles) {
+            byte |= 0x40;
+        }
+        if self.clock.v >= vblank_line {
+            byte |= 0x80;
+        }
+        byte
     }
 
     /// `$2137`: latch the beam counters when `$4213` bit 7 is set.

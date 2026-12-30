@@ -58,6 +58,18 @@ impl Board {
         )
     }
 
+    /// Whether the S-CPU can read the word at `address` repeatedly without
+    /// side effects, given that it stays within a 4 KiB block. Of the ports
+    /// only the message flags at `$2300-$2301` qualify.
+    #[cfg(not(feature = "trace"))]
+    pub(crate) fn host_can_poll(&self, address: u32) -> bool {
+        !self.converting()
+            && matches!(
+                self.window(address, false),
+                Window::Port(0x100) | Window::Internal(_) | Window::Linear(_)
+            )
+    }
+
     #[inline(always)]
     fn window(&self, address: u32, secondary: bool) -> Window {
         let bank = (address >> 16) as u8;

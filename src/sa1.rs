@@ -18,6 +18,8 @@ pub(crate) struct Sa1 {
     pub pc_base: u32,
     pub window: Option<PcWindow>,
     pub watch: crate::cpu::sa1::idle::Watch,
+    #[cfg(not(feature = "trace"))]
+    pub host_wait: crate::cpu::sa1::host_wait::Wait,
 }
 
 #[test]
@@ -72,6 +74,8 @@ impl Default for Sa1 {
             pc_base: 0,
             window: None,
             watch: Default::default(),
+            #[cfg(not(feature = "trace"))]
+            host_wait: Default::default(),
         }
     }
 }
@@ -86,4 +90,4 @@ record!(Sa1 {
     mem_speed,
     pc_base,
     window
-} skip { watch });
+} skip { watch, #[cfg(not(feature = "trace"))] host_wait });

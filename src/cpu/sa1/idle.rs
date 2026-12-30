@@ -44,18 +44,32 @@ impl Watch {
 
 /// Spend the rest of the slice's budget in the known loop.
 pub(super) fn replay(chip: &mut crate::sa1::Sa1) {
+    if spend(chip) {
+        settle(chip);
+    }
+}
+
+/// Only advance the position in the loop. Returns whether it moved, after
+/// which the processor must be settled before anything looks at it.
+#[inline(always)]
+pub(super) fn spend(chip: &mut crate::sa1::Sa1) -> bool {
     let watch = &mut chip.watch;
-    let mut last = None;
+    let moved = chip.cycles < 0;
     while chip.cycles < 0 {
-        let step = &watch.steps[watch.next];
-        chip.cycles += step.cycles;
-        last = Some(step);
+        chip.cycles += watch.steps[watch.next].cycles;
         watch.next += 1;
         if watch.next == watch.steps.len() {
             watch.next = 0;
         }
     }
-    if let Some(step) = last {
+    moved
+}
+
+/// Bring the processor to the current position in the loop.
+pub(super) fn settle(chip: &mut crate::sa1::Sa1) {
+    let watch = &chip.watch;
+    let last = watch.next.checked_sub(1).unwrap_or(watch.steps.len() - 1);
+    if let Some(step) = watch.steps.get(last) {
         chip.cpu = step.cpu.clone();
         chip.open_bus = step.open_bus;
         chip.pc_base = step.pc_base;
@@ -136,20 +150,32 @@ fn trace(start: &Cpu, sys: &mut System, steps: &mut Vec<Step>) -> bool {
 /// Whether an instruction only changes registers, reading at most ROM,
 /// I-RAM or BW-RAM.
 fn only_polls(cpu: &Cpu, sys: &System, opcode: u8, operands: u16) -> bool {
+    let board = &sys.sa1.as_ref().unwrap().board;
+    polls(cpu, opcode, operands).is_some_and(|address| {
+        address.is_none_or(|address| {
+            board.is_memory(address) && board.is_memory(address.wrapping_add(1) & 0xff_ffff)
+        })
+    })
+}
+
+/// The address an instruction reads, if any, or `None` if it may do more
+/// than read it and change registers.
+#[expect(clippy::option_option, reason = "most instructions read nothing")]
+pub(super) fn polls(cpu: &Cpu, opcode: u8, operands: u16) -> Option<Option<u32>> {
     let direct = || u32::from(cpu.dp.wrapping_add(operands & 0xff));
     let absolute = || u32::from(cpu.db) << 16 | u32::from(operands);
-    let address = match opcode {
+    match opcode {
         // Branches, WAI, REP, SEP and immediate operands.
-        0x10 | 0x30 | 0x50 | 0x70 | 0x80 | 0x90 | 0xb0 | 0xd0 | 0xf0 => return true,
-        0xcb | 0xc2 | 0xe2 => return true,
-        0x09 | 0x29 | 0x49 | 0x89 | 0xa0 | 0xa2 | 0xa9 | 0xc0 | 0xc9 | 0xe0 => return true,
+        0x10 | 0x30 | 0x50 | 0x70 | 0x80 | 0x90 | 0xb0 | 0xd0 | 0xf0 => Some(None),
+        0xcb | 0xc2 | 0xe2 => Some(None),
+        0x09 | 0x29 | 0x49 | 0x89 | 0xa0 | 0xa2 | 0xa9 | 0xc0 | 0xc9 | 0xe0 => Some(None),
         // ORA, BIT, AND, EOR, LDY, LDA, LDX, CPY, CMP, CPX.
-        0x05 | 0x24 | 0x25 | 0x45 | 0xa4 | 0xa5 | 0xa6 | 0xc4 | 0xc5 | 0xe4 => direct(),
-        0x0d | 0x2c | 0x2d | 0x4d | 0xac | 0xad | 0xae | 0xcc | 0xcd | 0xec => absolute(),
-        _ => return false,
-    };
-    let board = &sys.sa1.as_ref().unwrap().board;
-    board.is_memory(address) && board.is_memory(address.wrapping_add(1) & 0xff_ffff)
+        0x05 | 0x24 | 0x25 | 0x45 | 0xa4 | 0xa5 | 0xa6 | 0xc4 | 0xc5 | 0xe4 => Some(Some(direct())),
+        0x0d | 0x2c | 0x2d | 0x4d | 0xac | 0xad | 0xae | 0xcc | 0xcd | 0xec => {
+            Some(Some(absolute()))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]

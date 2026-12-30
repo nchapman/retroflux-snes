@@ -1,5 +1,7 @@
 //! Run the cartridge 65C816 at S-CPU instruction boundaries.
 
+#[cfg(not(feature = "trace"))]
+pub(crate) mod host_wait;
 pub(crate) mod idle;
 
 use super::{Cpu, IRQ_DISABLE, Interrupt, ops_implied, table};
@@ -21,7 +23,7 @@ pub(crate) fn run(sys: &mut System) {
     chip.cycles = chip.cycles.saturating_sub(budget);
     let start = chip.cycles;
     let pal = sys.cart.pal();
-    if chip.board.regs[0] & SLEEP_OR_RESET != 0 && !chip.board.reset_pending {
+    if !awake(chip) {
         // Held slices still clock the timer once, without fetching an opcode.
         chip.cycles += 6;
         chip.board.advance(6, pal);
@@ -37,28 +39,146 @@ pub(crate) fn run(sys: &mut System) {
         chip.watch.cancel();
     }
 
-    let mut cpu = mem::replace(&mut chip.cpu, Cpu::new());
-    // Lend the decoder a private cycle counter with no scheduler deadline.
-    // This keeps every internal cycle on the same branch-free path on
-    // ordinary boards. Restore the host clock before advancing the timer.
-    let host_time = (sys.clock.cycles, sys.clock.absolute, sys.clock.next_event);
-    sys.clock.cycles = start;
-    sys.clock.next_event = i32::MAX;
-    let operands = sys.rom_operands.take();
-    let slow = mem::take(&mut sys.slow_fetch);
-    swap_bus(sys);
+    let (mut cpu, host) = enter(sys);
     execute(&mut cpu, sys);
-    swap_bus(sys);
-    sys.rom_operands = operands;
-    sys.slow_fetch = slow;
+    leave(sys, cpu, &host);
     let chip = sys.sa1.as_mut().unwrap();
-    chip.cpu = cpu;
-    chip.cycles = sys.clock.cycles;
-    (sys.clock.cycles, sys.clock.absolute, sys.clock.next_event) = host_time;
     if chip.watch.active() {
         idle::replay(chip);
     }
     chip.board.advance(chip.cycles.saturating_sub(start), pal);
+}
+
+/// The host's side of the clock and fetch state while the SA-1 executes.
+struct Host {
+    cycles: i32,
+    absolute: u64,
+    next_event: i32,
+    operands: Option<u16>,
+    slow_fetch: bool,
+}
+
+/// Put the SA-1 on the bus with a private cycle counter that has no
+/// scheduler deadline. This keeps every internal cycle on the same
+/// branch-free path as on ordinary boards.
+fn enter(sys: &mut System) -> (Cpu, Host) {
+    let chip = sys.sa1.as_mut().unwrap();
+    let cpu = mem::replace(&mut chip.cpu, Cpu::new());
+    let host = Host {
+        cycles: sys.clock.cycles,
+        absolute: sys.clock.absolute,
+        next_event: mem::replace(&mut sys.clock.next_event, i32::MAX),
+        operands: sys.rom_operands.take(),
+        slow_fetch: mem::take(&mut sys.slow_fetch),
+    };
+    sys.clock.cycles = chip.cycles;
+    swap_bus(sys);
+    (cpu, host)
+}
+
+/// Return the bus to the host.
+fn leave(sys: &mut System, cpu: Cpu, host: &Host) {
+    swap_bus(sys);
+    let chip = sys.sa1.as_mut().unwrap();
+    chip.cpu = cpu;
+    chip.cycles = sys.clock.cycles;
+    chip.last_clock = host.absolute;
+    sys.clock.cycles = host.cycles;
+    sys.clock.absolute = host.absolute;
+    sys.clock.next_event = host.next_event;
+    sys.rom_operands = host.operands;
+    sys.slow_fetch = host.slow_fetch;
+}
+
+/// Advance the host clock by each time `next` returns and run the slice
+/// that `run` would after it, staying on the SA-1's bus between slices.
+#[cfg(not(feature = "trace"))]
+fn run_slices(sys: &mut System, mut next: impl FnMut(&mut System) -> Option<i32>) {
+    let pal = sys.cart.pal();
+    loop {
+        if !idle_slices(sys, pal, &mut next) {
+            return;
+        }
+        let chip = sys.sa1.as_ref().unwrap();
+        if chip.watch.active() || !awake(chip) {
+            // Held, or a request that may be masked.
+            let Some(clocks) = next(sys) else {
+                return;
+            };
+            sys.tick_unchecked(clocks);
+            run(sys);
+            continue;
+        }
+        let (mut cpu, mut host) = enter(sys);
+        let mut start = 0;
+        let finished = loop {
+            let Some(clocks) = next(sys) else {
+                break true;
+            };
+            host.cycles += clocks;
+            host.absolute += clocks as u64;
+            start = sys.clock.cycles.saturating_sub(clocks * 3);
+            sys.clock.cycles = start;
+            execute(&mut cpu, sys);
+            let chip = sys.sa1.as_mut().unwrap();
+            if chip.watch.active() {
+                break false;
+            }
+            let spent = sys.clock.cycles.saturating_sub(start);
+            chip.board.advance(spent, pal);
+            if !awake(chip) {
+                break false;
+            }
+        };
+        leave(sys, cpu, &host);
+        if finished {
+            return;
+        }
+        let chip = sys.sa1.as_mut().unwrap();
+        if chip.watch.active() {
+            idle::replay(chip);
+            chip.board.advance(chip.cycles.saturating_sub(start), pal);
+        }
+    }
+}
+
+/// The part of `run_slices` in which both processors wait, up to any
+/// interrupt request. Returns false once `next` does.
+#[cfg(not(feature = "trace"))]
+fn idle_slices(
+    sys: &mut System,
+    pal: bool,
+    next: &mut impl FnMut(&mut System) -> Option<i32>,
+) -> bool {
+    let mut moved = false;
+    let more = loop {
+        let chip = sys.sa1.as_ref().unwrap();
+        // The loop itself may change the interrupt mask, so leave even a
+        // masked request to the settled processor.
+        if !chip.watch.active() || !awake(chip) || pending(&chip.board.regs, 0) != 0 {
+            break true;
+        }
+        let Some(clocks) = next(sys) else {
+            break false;
+        };
+        sys.tick_unchecked(clocks);
+        let absolute = sys.clock.absolute;
+        let chip = sys.sa1.as_mut().unwrap();
+        chip.last_clock = absolute;
+        chip.cycles = chip.cycles.saturating_sub(clocks * 3);
+        let start = chip.cycles;
+        moved |= idle::spend(chip);
+        chip.board.advance(chip.cycles.saturating_sub(start), pal);
+    };
+    if moved {
+        idle::settle(sys.sa1.as_mut().unwrap());
+    }
+    more
+}
+
+/// Whether the SA-1 executes, rather than being held by the host.
+fn awake(chip: &crate::sa1::Sa1) -> bool {
+    chip.board.regs[0] & SLEEP_OR_RESET == 0 || chip.board.reset_pending
 }
 
 /// Keep the board in the system for register and memory accesses. Only the
