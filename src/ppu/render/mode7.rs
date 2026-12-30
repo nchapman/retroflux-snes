@@ -100,9 +100,20 @@ impl Plane<'_> {
             }
             0
         } else {
-            let map = ((y & 0x3f8) << 4) | ((x >> 3) & 0x7f);
-            i32::from(self.vram[(map * 2) as usize])
+            return self.wrapped(x, y);
         };
+        self.texel(tile, x, y)
+    }
+
+    /// Sample a plane that repeats in both directions.
+    #[inline(always)]
+    fn wrapped(&self, x: i32, y: i32) -> u8 {
+        let map = ((y & 0x3f8) << 4) | ((x >> 3) & 0x7f);
+        self.texel(i32::from(self.vram[(map * 2) as usize]), x, y)
+    }
+
+    #[inline(always)]
+    fn texel(&self, tile: i32, x: i32, y: i32) -> u8 {
         let gfx = tile * TILE + ((y & 7) << 3) + (x & 7);
         self.vram[(gfx * 2 + 1) as usize]
     }
@@ -193,10 +204,10 @@ fn draw_lines(
     } else {
         MATH
     };
-    let (low, high, mask) = if extbg {
-        (styles.low.z1, styles.high.z1, 0x7f)
+    let (low, high) = if extbg {
+        (styles.low.z1, styles.high.z1)
     } else {
-        (styles.full.z1, styles.full.z1, 0xff)
+        (styles.full.z1, styles.full.z1)
     };
     for y in ctx.start_y..=ctx.end_y {
         let line = &frame.lines[y];
@@ -209,16 +220,22 @@ fn draw_lines(
             let span = row + region.left..row + region.right;
             let depth = &mut pass.db[span.clone()];
             let indices = &mut indices[span];
-            for (index, z) in indices.iter_mut().zip(depth) {
-                let byte = plane.sample(sx >> 8, sy >> 8);
-                let pixel = byte & mask;
-                let priority = if byte & 0x80 == 0 { low } else { high };
-                if pixel != 0 && priority > (*z & !MATH) {
-                    *index = pixel;
-                    *z = priority | tag;
+            let walk = Walk {
+                at: (sx, sy),
+                step: (step_a, step_c),
+            };
+            // These choices are fixed for the plane. Test them once per
+            // line rather than once per pixel.
+            match (extbg, plane.repeat == 0) {
+                (false, true) => {
+                    walk.draw(indices, depth, low, tag, |x, y| plane.wrapped(x, y));
                 }
-                sx += step_a;
-                sy += step_c;
+                (false, false) => {
+                    walk.draw(indices, depth, low, tag, |x, y| plane.sample(x, y));
+                }
+                (true, _) => {
+                    walk.draw_split(indices, depth, (low, high), tag, |x, y| plane.sample(x, y));
+                }
             }
             continue;
         }
@@ -230,6 +247,59 @@ fn draw_lines(
             }
             sx += step_a;
             sy += step_c;
+        }
+    }
+}
+
+/// Source position of one line in 1/256 pixels.
+struct Walk {
+    at: (i32, i32),
+    step: (i32, i32),
+}
+
+impl Walk {
+    /// Draw a plane with a single priority.
+    #[inline(always)]
+    fn draw(
+        self,
+        indices: &mut [u8],
+        depth: &mut [u8],
+        priority: u8,
+        tag: u8,
+        sample: impl Fn(i32, i32) -> u8,
+    ) {
+        let (mut sx, mut sy) = self.at;
+        for (index, z) in indices.iter_mut().zip(depth) {
+            let pixel = sample(sx >> 8, sy >> 8);
+            if pixel != 0 && priority > (*z & !MATH) {
+                *index = pixel;
+                *z = priority | tag;
+            }
+            sx += self.step.0;
+            sy += self.step.1;
+        }
+    }
+
+    /// Draw EXTBG, whose pixels select one of two priorities in bit 7.
+    #[inline(always)]
+    fn draw_split(
+        self,
+        indices: &mut [u8],
+        depth: &mut [u8],
+        (low, high): (u8, u8),
+        tag: u8,
+        sample: impl Fn(i32, i32) -> u8,
+    ) {
+        let (mut sx, mut sy) = self.at;
+        for (index, z) in indices.iter_mut().zip(depth) {
+            let byte = sample(sx >> 8, sy >> 8);
+            let priority = if byte & 0x80 == 0 { low } else { high };
+            if byte & 0x7f != 0 && priority > (*z & !MATH) {
+                *index = byte & 0x7f;
+                *z = priority | tag;
+            }
+            sx += self.step.0;
+            sy += self.step.1;
         }
     }
 }

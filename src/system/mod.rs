@@ -530,6 +530,23 @@ impl System {
         }
     }
 
+    /// Work RAM offset for an S-CPU access. No board can claim banks
+    /// `$7E-$7F` or the low 8 KiB of the system banks, so skip the decoder.
+    /// The secondary processor sees cartridge I-RAM in the latter.
+    #[cfg(not(feature = "trace"))]
+    #[inline(always)]
+    fn work_ram(&self, address: u32) -> Option<usize> {
+        if self.secondary || self.in_dma {
+            None
+        } else if address & 0x40_e000 == 0 {
+            Some(address as usize & 0x1fff)
+        } else if address & 0xfe_0000 == 0x7e_0000 {
+            Some(address as usize & 0x1_ffff)
+        } else {
+            None
+        }
+    }
+
     /// Read a byte from the bus.
     pub(crate) fn read(&mut self, address: u32) -> u8 {
         #[cfg(feature = "profile")]
@@ -544,11 +561,9 @@ impl System {
     }
 
     fn read_bus<const DATA: bool>(&mut self, address: u32) -> u8 {
-        // S-CPU direct page and stack mirrors always hit internal work RAM.
-        // The secondary processor instead sees cartridge IRAM in this range.
         #[cfg(not(feature = "trace"))]
-        if address & 0x40_e000 == 0 && !self.secondary && !self.in_dma {
-            let value = self.wram[address as usize & 0x1fff];
+        if let Some(index) = self.work_ram(address) {
+            let value = self.wram[index];
             self.tick(bus::SLOW);
             return value;
         }
@@ -576,8 +591,8 @@ impl System {
             crate::registers::write(port, value);
         }
         #[cfg(not(feature = "trace"))]
-        if address & 0x40_e000 == 0 && !self.secondary && !self.in_dma {
-            self.wram[address as usize & 0x1fff] = value;
+        if let Some(index) = self.work_ram(address) {
+            self.wram[index] = value;
             self.tick(bus::SLOW);
             return;
         }
@@ -630,6 +645,13 @@ impl System {
             self.open_bus = low;
             let high = self.read_bus::<DATA>(bus::next_byte_address(address, wrap));
             return u16::from(low) | u16::from(high) << 8;
+        }
+        #[cfg(not(feature = "trace"))]
+        if let Some(index) = self.work_ram(address) {
+            // The page check above keeps the second byte in range.
+            let value = u16::from_le_bytes([self.wram[index], self.wram[(index + 1) % WRAM_SIZE]]);
+            self.tick(bus::SLOW * 2);
+            return value;
         }
         let next = address.wrapping_add(1) & 0x00ff_ffff;
         match self.target(address) {
@@ -723,6 +745,13 @@ impl System {
         crate::profile::add(crate::profile::DataWrite, 2);
         let next = address.wrapping_add(1) & 0x00ff_ffff;
         let (low, high) = (value as u8, (value >> 8) as u8);
+        #[cfg(not(feature = "trace"))]
+        if let Some(index) = self.work_ram(address) {
+            self.wram[index] = low;
+            self.wram[(index + 1) % WRAM_SIZE] = high;
+            self.tick(bus::SLOW * 2);
+            return;
+        }
         match self.target(address) {
             Target::Wram(index) => {
                 #[cfg(feature = "trace")]

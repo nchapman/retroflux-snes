@@ -23,6 +23,16 @@ const MODE_OFFSETS: [&[u8]; 8] = [
     &[0, 0, 1, 1],
 ];
 
+/// Ports whose writes only store data, in `$2100-$21FF`.
+#[cfg(not(any(feature = "trace", feature = "registers")))]
+fn is_data_port(port: u8) -> bool {
+    matches!(port, 0x04 | 0x18 | 0x19 | 0x22 | 0x80)
+}
+
+/// Longest run of bytes copied at once: more than one scanline.
+#[cfg(not(any(feature = "trace", feature = "registers")))]
+const BURST: usize = 256;
+
 /// Either direction occupies WRAM on bus A, blocking the WRAM port on bus B.
 /// Check each byte because a transfer can cross a low WRAM mirror boundary.
 fn uses_wram(bank: u8, address: u16) -> bool {
@@ -274,18 +284,7 @@ impl System {
         }
         let wram_to_wram = (a_bank == 0x7e || a_bank == 0x7f) && b_address == 0x80 && !reverse;
         if wram_to_wram {
-            self.tick(SLOW);
-            for _ in 0..count {
-                let c = &mut self.dma.channels[channel];
-                c.count = c.count.wrapping_sub(1);
-                c.a_address = c.a_address.wrapping_add(1);
-                if !self.dma_charge_byte(channel) {
-                    self.dma_finish();
-                    return;
-                }
-            }
-            self.dma_finish();
-            return;
+            return self.dma_wram_to_wram(channel, count);
         }
         if !reverse && (b_address == 0x18 || b_address == 0x19) {
             crate::ppu::flush!(self.ppu, FlushCauseVramDma);
@@ -322,27 +321,21 @@ impl System {
             u32::from(a_bank) << 16 | u32::from(a_address),
             b_address,
         );
-        let to_vram = !reverse
+        #[cfg(not(any(feature = "trace", feature = "registers")))]
+        let to_data_port = !reverse
             && inc == 1
             && decoder.is_none()
             && offsets
                 .iter()
-                .all(|&o| matches!(b_address.wrapping_add(o as u8), 0x18 | 0x19));
+                .all(|&o| is_data_port(b_address.wrapping_add(o)));
         let mut index = 0;
         while index < count as usize {
             #[cfg(not(any(feature = "trace", feature = "registers")))]
-            if to_vram {
-                let a_bus = u32::from(a_bank) << 16 | u32::from(address);
-                let ports = offsets.iter().map(|&o| b_address + o as u8);
-                let moved = self.dma_vram_burst(
-                    a_bus,
-                    count as usize - index,
-                    ports.cycle().skip(index % offsets.len()),
-                );
+            if to_data_port {
+                let ports = offsets.iter().map(|&o| b_address + o);
+                let ports = ports.cycle().skip(index % offsets.len());
+                let moved = self.dma_burst(channel, count as usize - index, ports);
                 if moved != 0 {
-                    let c = &mut self.dma.channels[channel];
-                    c.count = c.count.wrapping_sub(moved as u16);
-                    c.a_address = c.a_address.wrapping_add(moved as u16);
                     address = address.wrapping_add(moved as u16);
                     index += moved;
                     continue;
@@ -376,13 +369,28 @@ impl System {
         self.dma_finish();
     }
 
-    /// Copy plain memory to the VRAM ports up to the next scheduler event,
-    /// where the byte loop takes over. Nothing can observe or interrupt
-    /// these bytes. Returns the number of bytes moved, possibly none.
+    /// WRAM cannot supply its own data port. Only the time passes.
+    fn dma_wram_to_wram(&mut self, channel: usize, count: u32) {
+        self.tick(SLOW);
+        for _ in 0..count {
+            let c = &mut self.dma.channels[channel];
+            c.count = c.count.wrapping_sub(1);
+            c.a_address = c.a_address.wrapping_add(1);
+            if !self.dma_charge_byte(channel) {
+                break;
+            }
+        }
+        self.dma_finish();
+    }
+
+    /// Copy plain memory to the OAM, VRAM, palette or WRAM data ports up to
+    /// the next scheduler event, where the byte loop takes over. Nothing can
+    /// observe or interrupt these bytes, and none of the ports can move the
+    /// event. Returns the number of bytes moved, possibly none.
     #[cfg(not(any(feature = "trace", feature = "registers")))]
-    fn dma_vram_burst(
+    fn dma_burst(
         &mut self,
-        a_bus: u32,
+        channel: usize,
         remaining: usize,
         ports: impl Iterator<Item = u8>,
     ) -> usize {
@@ -390,11 +398,13 @@ impl System {
         if tests::BYTE_LOOP.get() {
             return 0;
         }
+        let c = &self.dma.channels[channel];
+        let a_bus = u32::from(c.a_bank) << 16 | u32::from(c.a_address);
         let room =
             (i64::from(self.clock.next_event) - i64::from(self.clock.cycles) - 1) / i64::from(SLOW);
         // Every board maps memory in units of at least 4 KiB.
         let page = 0x1000 - (a_bus as usize & 0xfff);
-        let n = remaining.min(page).min(room.max(0) as usize);
+        let n = remaining.min(BURST).min(page).min(room.max(0) as usize);
         if n < 2 || self.dma.hdma_ran_in_dma != 0 {
             return 0;
         }
@@ -412,14 +422,25 @@ impl System {
         let Some(source) = source else {
             return 0;
         };
+        let mut bytes = [0; BURST];
+        bytes[..n].copy_from_slice(source);
         let (v, height) = (self.clock.v, self.screen_height());
-        for (&value, port) in source.iter().zip(ports) {
-            self.fill[0x2100 + usize::from(port)] = value;
-            self.ppu.write_vram(value, port == 0x19, v, height);
+        self.in_wram_dma = uses_wram((a_bus >> 16) as u8, a_bus as u16);
+        for (&value, port) in bytes[..n].iter().zip(ports) {
+            if matches!(port, 0x18 | 0x19) {
+                self.fill[0x2100 + usize::from(port)] = value;
+                self.ppu.write_vram(value, port == 0x19, v, height);
+            } else {
+                self.poke_ppu(value, 0x2100 | u16::from(port));
+            }
         }
+        self.in_wram_dma = false;
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::DmaBytes, n as u64);
         self.tick_unchecked(n as i32 * SLOW);
+        let c = &mut self.dma.channels[channel];
+        c.count = c.count.wrapping_sub(n as u16);
+        c.a_address = c.a_address.wrapping_add(n as u16);
         n
     }
 
@@ -712,7 +733,7 @@ mod tests {
     /// Transfers that cross pages, lines and HDMA must not depend on how
     /// many bytes move at a time.
     #[test]
-    fn vram_bursts_match_the_byte_loop() {
+    fn bursts_match_the_byte_loop() {
         let run = |byte_loop, mode: u8, port: u8, source: u32, count: u16| {
             BYTE_LOOP.set(byte_loop);
             let mut rom: Vec<u8> = (0..0x1_0000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
@@ -753,6 +774,12 @@ mod tests {
                 sys.clock.v,
                 sys.ppu.vram.to_vec(),
                 sys.fill.to_vec(),
+                (
+                    sys.wram.to_vec(),
+                    sys.ppu.wram,
+                    sys.ppu.oam.to_vec(),
+                    sys.ppu.cgdata.to_vec(),
+                ),
             )
         };
         for (mode, port, source, count) in [
@@ -761,6 +788,10 @@ mod tests {
             (0, 0x19, 0x7f_fff0, 0x0100), // wraps within the bank
             (2, 0x18, 0x00_8123, 0x0801),
             (5, 0x18, 0x01_fff0, 0x0100),
+            (2, 0x04, 0x00_8100, 0x0220),
+            (2, 0x22, 0x7e_2f81, 0x0200),
+            (0, 0x80, 0x00_8f00, 0x2300),
+            (0, 0x80, 0x00_1f00, 0x0200), // WRAM cannot fill itself
         ] {
             assert!(
                 run(false, mode, port, source, count) == run(true, mode, port, source, count),

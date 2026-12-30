@@ -29,13 +29,13 @@ static HANDLERS: [Handler; 256] = {
 impl Gsu {
     #[inline(always)]
     fn flag(&mut self, bit: u16, set: bool) {
-        self.status = self.status & !bit | u16::from(set) * bit;
+        self.status = self.status & !bit | (u16::from(set) * bit);
     }
 
     #[inline(always)]
     fn nz(&mut self, value: u16) {
         self.status =
-            self.status & !(SIGN | ZERO) | (value >> 15) * SIGN | u16::from(value == 0) * ZERO;
+            self.status & !(SIGN | ZERO) | ((value >> 15) * SIGN) | (u16::from(value == 0) * ZERO);
     }
 
     fn branch(&self, op: u8) -> bool {

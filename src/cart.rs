@@ -375,6 +375,7 @@ impl Cartridge {
     }
 
     /// Size rounded up to 8 KiB units, which bounds the mirrored image.
+    #[cfg(any(test, not(any(feature = "trace", feature = "registers"))))]
     pub(crate) fn size(&self) -> usize {
         self.size
     }
