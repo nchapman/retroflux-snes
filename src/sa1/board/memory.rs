@@ -58,6 +58,7 @@ impl Board {
         )
     }
 
+    #[inline(always)]
     fn window(&self, address: u32, secondary: bool) -> Window {
         let bank = (address >> 16) as u8;
         let offset = address as usize & 0xffff;
@@ -176,6 +177,34 @@ impl Board {
 
     pub fn read(&mut self, address: u32, secondary: bool, cart: &Cartridge, open: u8) -> u8 {
         self.fetch(address, secondary, cart, open, false)
+    }
+
+    /// SA-1 data read. Also reports whether ROM answered, which decides
+    /// the access time, so the address is decoded only once.
+    #[inline]
+    pub(crate) fn read_secondary(
+        &mut self,
+        address: u32,
+        cart: &Cartridge,
+        open: u8,
+    ) -> (u8, bool) {
+        match self.window(address, true) {
+            Window::Internal(index) if index < 0x800 => (self.iram[index], false),
+            Window::Rom(index) => {
+                let index = self.rom_index(address, index, cart);
+                (cart.rom().get(index).copied().unwrap_or(0), true)
+            }
+            Window::Linear(index) => (self.bw_read(index, cart), false),
+            _ => (self.fetch(address, true, cart, open, false), false),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn write_secondary(&mut self, address: u32, value: u8, cart: &mut Cartridge) {
+        match self.window(address, true) {
+            Window::Internal(index) if index < 0x800 => self.iram[index] = value,
+            _ => self.write(address, value, true, cart),
+        }
     }
 
     pub(super) fn fetch(

@@ -552,12 +552,18 @@ impl System {
             self.tick(bus::SLOW);
             return value;
         }
-        let value = self.peek(address);
+        let value = if self.secondary {
+            self.read_secondary(address)
+        } else {
+            self.peek(address)
+        };
         #[cfg(feature = "registers")]
         if DATA && let Some(port) = register_address(address) {
             crate::registers::read(port, value);
         }
-        self.charge(address, 1);
+        if !self.secondary {
+            self.charge(address, 1);
+        }
         value
     }
 
@@ -575,12 +581,30 @@ impl System {
             self.tick(bus::SLOW);
             return;
         }
-        self.poke(value, address);
-        // Snes9x af870e0 S9xSA1SetByte, unlike S9xSA1GetByte, does
-        // not add bus cycles for stores on the secondary processor.
-        if !self.secondary {
-            self.charge(address, 1);
+        if self.secondary {
+            // Snes9x af870e0 S9xSA1SetByte, unlike S9xSA1GetByte, does
+            // not add bus cycles for stores on the secondary processor.
+            let board = &mut self.sa1.as_mut().unwrap().board;
+            board.write_secondary(address, value, &mut self.cart);
+            self.clock.cycles += std::mem::take(&mut board.stream_cycles);
+            return;
         }
+        self.poke(value, address);
+        self.charge(address, 1);
+    }
+
+    /// SA-1 data read, including its cycles.
+    #[inline]
+    fn read_secondary(&mut self, address: u32) -> u8 {
+        let board = &mut self.sa1.as_mut().unwrap().board;
+        let (value, rom) = board.read_secondary(address, &self.cart, self.open_bus);
+        self.clock.cycles += std::mem::take(&mut board.stream_cycles);
+        self.tick(if rom {
+            self.cpu_mem_speed
+        } else {
+            self.speed(address)
+        });
+        value
     }
 
     /// Read a word; the second byte follows `wrap`.
