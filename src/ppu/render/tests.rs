@@ -83,6 +83,27 @@ fn mode7_flipped_mosaic_samples_block_origins_even_in_partial_blocks() {
 }
 
 #[test]
+fn split_mosaic_block_keeps_its_origin_only_left_of_a_window() {
+    // Mode 2 with an empty offset map takes the offset-per-tile path.
+    for mode in [1, 2] {
+        let mut ppu = scene(mode);
+        ppu.bg[0].name_base = 0x1000;
+        ppu.vram[0x2002] = 0xff; // row one: colour 1
+        ppu.vram[0x2005] = 0xff; // row two: colour 2
+        ppu.bg_mosaic[0] = true;
+        ppu.mosaic = 2;
+        hide(&mut ppu, 4, 5);
+        ppu.start_frame();
+        for y in 0..2 {
+            ppu.render_line(y);
+            ppu.flush();
+        }
+        reds(&ppu, 0, 0, &[1, 1, 1, 1, 0, 0, 1, 1]);
+        reds(&ppu, 0, 1, &[1, 1, 1, 1, 0, 0, 2, 2]);
+    }
+}
+
+#[test]
 fn mode7_rotation_and_vertical_flip_use_each_lines_matrix_and_centre() {
     let mut ppu = plane();
     ppu.mode7.vflip = true;

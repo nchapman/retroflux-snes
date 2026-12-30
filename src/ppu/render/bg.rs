@@ -620,12 +620,13 @@ fn entry_run<'a>(
 fn draw_mosaic(pass: &mut Pass<'_>, ctx: &Ctx<'_>, spec: BgSpec, enable_math: Math) {
     let map = Map::new(ctx, &spec);
     let mosaic = usize::from(ctx.frame.mosaic);
-    let first = mosaic_start(ctx, mosaic);
+    // Shared by the regions, like the reference: only the first region of
+    // a split block keeps the block's origin. Later ones sample afresh.
+    let mut skip = mosaic_start(ctx, mosaic);
     for region in ctx.regions(spec.layer, enable_math) {
         let layer = layer(ctx, &region, &spec);
         // Like the reference, a first block that starts above the range
         // wraps past `end_y` and the layer is not drawn in this flush.
-        let mut skip = first;
         let mut y = ctx.start_y.wrapping_sub(skip);
         while y <= ctx.end_y {
             let mut count = mosaic - skip;

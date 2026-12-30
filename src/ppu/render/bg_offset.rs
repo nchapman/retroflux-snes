@@ -310,11 +310,11 @@ pub(super) fn draw_offset_mosaic(
     let map = Map::new(ctx, &spec);
     let offset_map = OffsetMap::new(&ctx.frame.bg[2], &spec);
     let mosaic = usize::from(ctx.frame.mosaic);
-    let first = super::bg::mosaic_start(ctx, mosaic);
+    // Same shared skip as the plain mosaic layer.
+    let mut skip = super::bg::mosaic_start(ctx, mosaic);
     for region in ctx.regions(spec.layer, enable_math) {
         let layer = layer(ctx, &region, &spec);
         // Same wrapped block start as the plain mosaic layer.
-        let mut skip = first;
         let mut y = ctx.start_y.wrapping_sub(skip);
         while y <= ctx.end_y {
             let mut count = mosaic - skip;
