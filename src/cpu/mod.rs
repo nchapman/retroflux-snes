@@ -469,6 +469,12 @@ impl Cpu {
         {
             return 0;
         }
+        Self::before_deadline(sys, remaining)
+    }
+
+    /// Clocks strictly before the next scheduler event, timer IRQ or NMI.
+    fn before_deadline(sys: &System, remaining: u64) -> i32 {
+        let clock = &sys.clock;
         let mut deadline = clock.next_event.min(clock.next_irq_timer);
         if clock.nmi_pending {
             deadline = deadline.min(clock.nmi_trigger_pos);

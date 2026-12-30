@@ -2,7 +2,7 @@
 //! a scheduler or interrupt boundary to the normal interpreter. Tracing
 //! always executes every instruction and bus access.
 
-use super::{CARRY, Cpu, MEMORY, NEGATIVE, ZERO, ops};
+use super::{CARRY, Cpu, IRQ_DISABLE, MEMORY, NEGATIVE, ZERO, ops};
 use crate::system::{PcWindow, System, Target};
 
 /// A loop that samples one memory operand until a flag changes.
@@ -22,6 +22,9 @@ struct Poll {
 
 impl Cpu {
     pub(super) fn skip_wait(&mut self, sys: &mut System, remaining: u64) {
+        if self.waiting_for_interrupt && (sys.clock.irq_line || sys.cart.device.irq()) {
+            return self.skip_masked_wait(sys, remaining);
+        }
         let available = self.batch_budget(sys, remaining);
         if available < sys.cpu_mem_speed + 6 {
             return;
@@ -151,6 +154,37 @@ impl Cpu {
             (latch >> 8) as u8
         };
         sys.tick_unchecked(available / period * period);
+    }
+
+    /// `WAI; BRA` back to it, with an IRQ asserted but masked. The line ends
+    /// each WAI at once, so the loop spins until something else happens.
+    #[cold]
+    #[inline(never)]
+    fn skip_masked_wait(&self, sys: &mut System, remaining: u64) {
+        #[cfg(test)]
+        if tests::EXECUTE_MASKED_WAIT.get() {
+            return;
+        }
+        if self.p & IRQ_DISABLE == 0
+            || self.e
+            || self.pc & 0xfff >= 0xffc
+            || sys.cpu_irq_changing != 0
+            || sys.slow_fetch
+            || sys.clock.frame_end
+            || sys.dma_active()
+            // Only ROM fetches keep their operands here.
+            || sys.rom_operands != Some(0xfd80)
+        {
+            return;
+        }
+        // Waking, the branch and the next WAI.
+        let period = (12 + 2) + (2 * sys.cpu_mem_speed + 6) + (sys.cpu_mem_speed + 6);
+        let count = Self::before_deadline(sys, remaining) / period;
+        #[cfg(feature = "profile")]
+        for opcode in [0x80, 0xcb] {
+            crate::profile::cpu_opcode(opcode, count as u64);
+        }
+        sys.tick_unchecked(count * period);
     }
 
     /// Decode `[SEP #M]; LDA/CMP/BIT memory; [CMP/AND/BIT #n]; Bcc` whose
@@ -350,4 +384,13 @@ fn profile_wait(poll: &Poll, bytes: i32, iterations: i32) {
     profile::cpu_opcode(poll.load, loops);
     profile::cpu_opcode(poll.branch, loops);
     profile::add(DataRead, loops * bytes as u64);
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    thread_local! {
+        /// Execute every instruction of a masked wait, for comparison.
+        pub(in crate::cpu) static EXECUTE_MASKED_WAIT: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 }

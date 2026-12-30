@@ -1580,6 +1580,61 @@ fn wait_shortcut_advances_only_complete_stable_iterations() {
     assert_eq!(sys.open_bus, 0x55);
 }
 
+// Stepping one clock at a time would poll twice between instructions, and
+// see an NMI early if waking from WAI reaches it. Compare whole runs.
+#[cfg(not(feature = "trace"))]
+#[test]
+fn masked_wait_loops_match_executing_them() {
+    use super::wait::tests::EXECUTE_MASKED_WAIT;
+    for (e, flags) in [(false, IRQ_DISABLE), (true, IRQ_DISABLE), (false, 0)] {
+        for pc in [0x8000, 0x80_80fe, 0x8ffb, 0x8ffc] {
+            for clocks in 300..400 {
+                let run = |execute| {
+                    EXECUTE_MASKED_WAIT.set(execute);
+                    let (mut cpu, mut sys) = wait_machine(pc, &[0xcb, 0x80, 0xfd]);
+                    cpu.e = e;
+                    cpu.p = cpu.p & !IRQ_DISABLE | flags;
+                    sys.clock.irq_line = true;
+                    sys.clock.nmi_pending = true;
+                    sys.clock.nmi_trigger_pos = sys.clock.cycles + clocks;
+                    let mut states = Vec::new();
+                    for budget in [43, 44, 45, 210, 400, 1500] {
+                        cpu.run(&mut sys, budget);
+                        states.push((
+                            cpu.clone(),
+                            sys.clock.clone(),
+                            (sys.open_bus, sys.cpu_pc_base, sys.cpu_mem_speed),
+                            (sys.slow_fetch, sys.rom_operands, sys.cpu_irq_changing),
+                            sys.wram.clone(),
+                        ));
+                    }
+                    states
+                };
+                let (fast, slow) = (run(false), run(true));
+                EXECUTE_MASKED_WAIT.set(false);
+                assert!(fast == slow, "{pc:x} e={e} flags={flags:02x} {clocks}");
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "trace"))]
+#[test]
+fn masked_wait_shortcut_advances_complete_loops() {
+    let (mut cpu, mut sys) = wait_machine(0x8000, &[0xcb, 0x80, 0xfd]);
+    cpu.e = false;
+    cpu.p |= IRQ_DISABLE;
+    sys.clock.irq_line = true;
+    let opcode = cpu.fetch_opcode(&mut sys);
+    cpu.pc += 1;
+    table::execute(&mut cpu, &mut sys, opcode);
+    assert!(cpu.waiting_for_interrupt);
+    let start = sys.clock.absolute;
+    let period = 26 + 3 * sys.cpu_mem_speed as u64;
+    cpu.skip_wait(&mut sys, 3 * period - 1);
+    assert_eq!(sys.clock.absolute - start, 2 * period);
+}
+
 #[cfg(not(feature = "trace"))]
 #[test]
 fn wait_shortcut_rejects_io_crossings_and_other_branches() {
