@@ -1,15 +1,13 @@
 //! Profile verified Lab routes. Sample mode uses a line-oriented stdin handshake.
-mod archive;
-
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use native_retroflux_snes::Core;
-use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Region, Step};
+use retroflux_sdk::{Content, CoreError, Emulator, Load, Region, Step};
+use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount,
+    CountingHost, TestHost,
     workload::{self, Limits, Route},
 };
 use serde_json::json;
@@ -90,30 +88,15 @@ impl Options {
     }
 
     fn window(&self, total: usize) -> Result<std::ops::Range<usize>, CoreError> {
-        let start = self.first - 1;
-        let end = self.frames.map_or(total, |count| start + count);
-        if start >= end || end > total {
-            return Err("profile window outside recording".into());
-        }
-        Ok(start..end)
+        worker::window(self.first, self.frames, total)
     }
 }
 
-struct Player {
-    session: NativeSession<Core>,
-    video: VideoCount,
-    audio: AudioCount,
-    av: LatestAv,
-}
+struct Player(CountingHost<Core>);
 
 impl Player {
     fn start(content: Content<'_>, preroll: &[Frame]) -> Result<Self, CoreError> {
-        let mut player = Self {
-            session: NativeSession::load(content)?,
-            video: VideoCount::default(),
-            audio: AudioCount::default(),
-            av: LatestAv::default(),
-        };
+        let mut player = Self(TestHost::load_counting(content)?);
         for frame in preroll {
             player.step::<false>(*frame)?;
         }
@@ -121,14 +104,10 @@ impl Player {
     }
 
     fn step<const TIMED: bool>(&mut self, mut input: Frame) -> Result<u64, CoreError> {
-        let mut host = std::hint::black_box(Host {
-            input: &mut input,
-            video: &mut self.video,
-            audio: &mut self.audio,
-            av: &mut self.av,
-        });
+        let (session, services) = self.0.parts_with_input(&mut input);
+        let mut host = std::hint::black_box(services);
         let start = TIMED.then(Instant::now);
-        let result = self.session.step(&mut host)?;
+        let result = session.step(&mut host)?;
         let ns = start.map_or(0, |t| t.elapsed().as_nanos());
         if result != Step::Continue {
             return Err("unexpected shutdown during profile replay".into());
@@ -185,38 +164,25 @@ fn sample(
     input: &mut impl BufRead,
     out: &mut impl Write,
     content: Content<'_>,
-    preroll: &[Frame],
-    frames: &[Frame],
+    script: &[Frame],
+    skip: usize,
     repeat: usize,
 ) -> Result<(), CoreError> {
-    for pass in 0..repeat {
-        let mut player = Player::start(content, preroll)?;
-        if pass == 0 {
-            writeln!(out, "READY")?;
-            out.flush()?;
-            let mut signal = [0];
-            input.read_exact(&mut signal)?;
-            if signal != *b"\n" {
-                return Err("expected newline to start sampling".into());
-            }
-        }
-        profile_window(&mut player, frames)?;
-    }
-    writeln!(out, "DONE")?;
-    out.flush()?;
-    Ok(())
+    let (preroll, frames) = script.split_at(skip);
+    let mut first = Some(Player::start(content, preroll)?);
+    worker::sample(input, out, repeat, script.len(), |_| {
+        let mut player = match first.take() {
+            Some(player) => player,
+            None => Player::start(content, preroll)?,
+        };
+        profile_window(&mut player, frames)
+    })
 }
 
 fn selection(input: &mut impl BufRead, options: &Options) -> Result<Vec<Route>, CoreError> {
     let project = env!("CARGO_PKG_NAME");
     let routes = if options.mode == Mode::Sample {
-        let mut line = Vec::new();
-        input
-            .take(LIMITS.max_json + 1)
-            .read_until(b'\n', &mut line)?;
-        if line.pop() != Some(b'\n') {
-            return Err("expected one bounded workload line".into());
-        }
+        let line = worker::workload_line(input, LIMITS.max_json)?;
         let routes = workload::read(line.as_slice(), project, LIMITS)?;
         if routes.len() != 1 {
             return Err("sample requires exactly one route".into());
@@ -239,24 +205,24 @@ fn selection(input: &mut impl BufRead, options: &Options) -> Result<Vec<Route>, 
 
 fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result<(), CoreError> {
     for route in selection(&mut input, &options)? {
-        let (rom, script) = route.load(|path| archive::read(path, LIMITS.max_content))?;
+        let (rom, script) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
         let content = Content::Bytes(&rom);
-        if Core::load(content)?.region() != Region::Ntsc {
+        if Load::content(content).build::<Core>()?.region() != Region::Ntsc {
             return Err("expected NTSC cartridge".into());
         }
         let range = options.window(script.len())?;
-        let preroll = &script[..range.start];
-        let frames = &script[range];
         if options.mode == Mode::Sample {
             return sample(
                 &mut input,
                 &mut out,
                 content,
-                preroll,
-                frames,
+                &script[..range.end],
+                range.start,
                 options.repeat,
             );
         }
+        let preroll = &script[..range.start];
+        let frames = &script[range];
         let name = format!("{}/{}", route.suite, route.id);
         let mut row = json!({
             "name": name, "content_id": route.content_id,

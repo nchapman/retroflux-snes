@@ -46,7 +46,7 @@ The Retroflux contributors’ [bridge at b6e28c7](https://github.com/nchapman/re
 compares [nominal modes](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
 With a fixed 256-dot base and 512-dot maximum, width-only changes are local:
 a frontend declining `SET_GEOMETRY` rejects a height change, not hires.
-[Headless tests](../tests/headless.rs) therefore exercise `ExportCore` with a
+[Headless tests](../tests/headless.rs) exercise the same `Core` with a
 restrictive SDK sink. On a width refusal, keep the main dot of each wide pair
 or double each narrow dot, then retry on the next differing picture. This is
 an adapter fallback, not a claim about Snes9x filtering or hardware behavior.
@@ -107,9 +107,10 @@ new recordings, external saves or decision server. Keep reports private:
 they include case and input identities. Use only successful output. The
 runner rejects incomplete rosters, option overrides, workloads over 512 KiB
 and groups over 750,000 steps. The shared workload reader checks the exact
-public acceptance roster before replay. Each archive must have exactly one regular
-file matching the exported member name, and each loaded cartridge must select
-NTSC. Use trusted, immutable files: the runner
+public acceptance roster before replay. Archive replay requires the exact exported
+member name and matching content identity, even when other files have identical
+bytes. Each loaded cartridge must select NTSC. Use trusted, immutable files:
+the runner
 preflights file sizes (64 MiB each) and limits ROMs to 64 MiB. Lab's archive
 and recording readers reopen paths; don't modify inputs during verification
 or replay.
@@ -136,6 +137,12 @@ increment direct-page RAM with BG1 enabled, the latter in pseudo-hires with
 overscan. `lorom-65c816-spc700` runs mixed-width register operations under
 forced blank while an uploaded SPC700 program increments a 16-bit counter
 and reports its high byte through an APU port.
+
+The digest includes AV changes. `lorom-wide` now negotiates 512 dots on
+both paths, so its digest differs from the old native 256-dot metadata.
+At `771740e`, running the same benchmark with `ExportCore` instead of `Core`
+reproduces the new digest for all three probes. Compare like-for-like
+rasters; do not drop AV or pixel checks to force a match.
 
 From a trusted checkout, run the probes or compare against a compatible local
 revision:

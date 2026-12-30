@@ -28,11 +28,15 @@ mod util;
 
 use cpu::Cpu;
 use retroflux_sdk::{
-    AvInfo, Button, Content, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    Region, Step,
+    AvInfo, Button, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
+    InputDescriptor, LoadConfig, LoadContent, PixelFormat, Region, Step, Video,
 };
 use std::borrow::Cow;
 use system::System;
+
+/// Keep the libretro viewport stable when a game switches between 256 and 512 dots.
+pub const EXPORT_GEOMETRY: retroflux_sdk::VideoGeometry =
+    retroflux_sdk::VideoGeometry::bounded(512, 239).with_base_width(256);
 
 /// Frame rate of the NTSC video system.
 const NTSC_FPS: f64 = 21_477_272.0 / 357_366.0;
@@ -61,25 +65,17 @@ const BUTTONS: [(Button, u16); 12] = [
 ];
 
 /// Input descriptors for both controller ports.
-const INPUT_DESCRIPTORS: [retroflux_sdk::InputDescriptor; 24] = {
-    let mut descriptors = [retroflux_sdk::InputDescriptor {
-        port: 0,
-        control: BUTTONS[0].0.control(),
-        description: "B",
-    }; 24];
-    let mut button = 0;
-    while button < 12 {
-        descriptors[button] = retroflux_sdk::InputDescriptor {
-            port: 0,
-            control: BUTTONS[button].0.control(),
-            description: LABELS[button],
-        };
-        descriptors[button + 12] = retroflux_sdk::InputDescriptor {
-            port: 1,
-            control: BUTTONS[button].0.control(),
-            description: LABELS[button],
-        };
-        button += 1;
+const INPUT_DESCRIPTORS: [InputDescriptor; 24] = {
+    let mut descriptors = [InputDescriptor::button(0, Button::B, "B"); 24];
+    let mut i = 0;
+    while i < descriptors.len() {
+        let button = i % BUTTONS.len();
+        descriptors[i] = InputDescriptor::button(
+            (i / BUTTONS.len()) as u32,
+            BUTTONS[button].0,
+            LABELS[button],
+        );
+        i += 1;
     }
     descriptors
 };
@@ -89,23 +85,8 @@ const LABELS: [&str; 12] = [
     "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R",
 ];
 
-/// Core options, matching the reference's option and default.
-const OPTIONS: [CoreOption; 1] = [CoreOption {
-    key: "opposing_directions",
-    description: "Allow opposing directions (left and right, up and down at once)",
-    default: "disabled",
-    values: &["disabled", "enabled"],
-}];
-
-/// Native SDK core. The nominal AV width is independent of the raster width.
-pub type Core = Machine<false>;
-
-/// The pinned libretro bridge requires the exact submitted size internally.
-/// The export adapter maps that size to base and maximum geometry.
-pub type ExportCore = Machine<true>;
-
-/// The same machine for both hosts; only the AV negotiation differs.
-pub struct Machine<const EXACT_WIDTH: bool> {
+/// One cartridge machine for native and libretro hosts.
+pub struct Core {
     cpu: Cpu,
     system: System,
     /// Geometry accepted by the host.
@@ -115,18 +96,24 @@ pub struct Machine<const EXACT_WIDTH: bool> {
     opposing_directions: bool,
 }
 
-impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
+impl Emulator for Core {
+    const VIDEO: Video = Video::software(PixelFormat::Rgb565);
     const INFO: CoreInfo = CoreInfo {
         name: "Retroflux SNES",
         version: env!("CARGO_PKG_VERSION"),
         extensions: &["sfc", "smc", "swc", "fig", "bs", "st"],
         supports_no_content: false,
     };
-    const INPUT_DESCRIPTORS: &'static [retroflux_sdk::InputDescriptor] = &INPUT_DESCRIPTORS;
-    const OPTIONS: &'static [CoreOption] = &OPTIONS;
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &INPUT_DESCRIPTORS;
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "opposing_directions",
+        "Allow opposing directions (left and right, up and down at once)",
+        "disabled",
+        &["disabled", "enabled"],
+    )];
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        let Content::Bytes(image) = content else {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Bytes(image) = content else {
             return Err("the Super Nintendo needs a cartridge image".into());
         };
         let cart = cart::Cartridge::load(image).map_err(|e| format!("invalid cartridge: {e}"))?;
@@ -140,7 +127,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
             system,
             presented_width: WIDTH as u32,
             presented_height,
-            opposing_directions: false,
+            opposing_directions: config.option("opposing_directions") == Some("enabled"),
         })
     }
 
@@ -221,9 +208,10 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
             .map_err(|e| format!("invalid SNES state: {e}").into())
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.system.soft_reset();
         self.cpu.soft_reset(&mut self.system);
+        Ok(())
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
@@ -246,10 +234,8 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         self.system.joypad.buttons = buttons;
         // Hosts may restore battery bytes between steps. Keep the bus's raw
         // RAM view local to the machine and publish writes before AV callbacks.
-        let battery = frame.save_ram();
-        for (slot, cell) in self.system.cart.sram_mut().iter_mut().zip(battery) {
-            *slot = cell.get();
-        }
+        let battery = self.system.cart.battery_bytes();
+        frame.copy_save_ram_into(&mut self.system.cart.sram_mut()[..battery])?;
         self.system.cancel_sa1_idle();
         if let Some(clock) = self.system.cart.device.rtc_mut() {
             frame.copy_rtc_into(clock)?;
@@ -258,9 +244,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         if let Some(clock) = self.system.cart.device.rtc() {
             frame.copy_rtc_from(clock)?;
         }
-        for (cell, &byte) in battery.iter().zip(self.system.cart.sram()) {
-            cell.set(byte);
-        }
+        frame.copy_save_ram_from(&self.system.cart.sram()[..battery])?;
 
         if self.system.cart.device.needs_data_rom() {
             return Err(DUMP_ERROR.into());
@@ -270,7 +254,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
         for picture in self.system.ppu.pictures() {
             // Width is internal to the exporter. Negotiate it separately so
             // a frontend that rejects overscan still receives wide pictures.
-            if EXACT_WIDTH && picture.width as u32 != self.presented_width {
+            if picture.width as u32 != self.presented_width {
                 let mut next = self.av_info();
                 next.geometry.width = picture.width as u32;
                 if frame.configure(next) {
@@ -284,11 +268,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
                     self.presented_height = picture.height;
                 }
             }
-            let width = if EXACT_WIDTH {
-                self.presented_width as usize
-            } else {
-                picture.width
-            };
+            let width = self.presented_width as usize;
             let pixels = presentation(picture, width, self.presented_height);
             frame.present_rgb565(&pixels, width as u32, self.presented_height, width)?;
         }
@@ -297,7 +277,7 @@ impl<const EXACT_WIDTH: bool> Emulator for Machine<EXACT_WIDTH> {
     }
 }
 
-impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
+impl Core {
     /// Hand this frame's DSP output to the frontend.
     fn write_audio(&mut self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
         self.system

@@ -132,27 +132,37 @@ fn rechecks_open_files_against_exported_identities() {
 }
 
 #[test]
-fn zip_requires_one_regular_file_with_the_exported_name() {
+fn zip_requires_the_exported_name_and_content_not_a_unique_hash() {
     let dir = tempfile::tempdir().unwrap();
     let mut data = fixture(dir.path());
     let rom = fs::read(dir.path().join("fixture.sfc")).unwrap();
     let archive = dir.path().join("fixture.zip");
-    let write_archive = |names: &[&str]| {
+    let write_archive = |entries: &[(&str, &[u8])]| {
         let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
-        for &name in names {
+        for &(name, bytes) in entries {
             zip.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
-            zip.write_all(&rom).unwrap();
+            zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
     };
     data["cases"][0]["content"] = json!(archive);
     data["cases"][0]["zip_member"] = json!("game.sfc");
     let routes = workload(data.to_string().as_bytes()).unwrap();
-    write_archive(&["game.sfc"]);
+    write_archive(&[("game.sfc", &rom)]);
     assert!(replay(&routes[0]).is_ok());
-    write_archive(&["renamed.sfc"]);
+    write_archive(&[("renamed.sfc", &rom)]);
     assert!(replay(&routes[0]).is_err());
-    write_archive(&["game.sfc", "notes.txt"]);
+    write_archive(&[
+        ("copy.sfc", &rom),
+        ("game.sfc", &rom),
+        ("notes.txt", b"note"),
+    ]);
+    assert!(replay(&routes[0]).is_ok());
+    write_archive(&[("copy.sfc", &rom), ("Game.sfc", &rom)]);
     assert!(replay(&routes[0]).is_err());
+    write_archive(&[("copy.sfc", &rom), ("game.sfc", b"replaced")]);
+    assert!(replay(&routes[0]).is_err());
+    data["cases"][0]["zip_member"] = json!("../game.sfc");
+    assert!(workload(data.to_string().as_bytes()).is_err());
 }

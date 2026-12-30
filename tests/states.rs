@@ -2,7 +2,7 @@
 mod common;
 
 use native_retroflux_snes::Core;
-use retroflux_sdk::{Button, Content, Emulator, Region};
+use retroflux_sdk::{Button, Content, Emulator, Load, Region};
 use retroflux_test_host::TestHost;
 
 #[test]
@@ -99,9 +99,23 @@ fn restore_neither_contains_nor_rewinds_host_battery() {
 }
 
 #[test]
+fn startup_option_matches_live_selection_and_rejects_invalid_values() {
+    let rom = common::counter(false);
+    let load = Load::content(Content::Bytes(&rom));
+    let key = "opposing_directions";
+    let mut live = TestHost::<Core>::load(load).unwrap();
+    let mut enabled = TestHost::<Core>::load(load.options(&[(key, "enabled")])).unwrap();
+    let snapshot = enabled.capture_state().unwrap();
+    assert!(live.restore_state(&snapshot).is_err());
+    live.session_mut().set_option(key, "enabled").unwrap();
+    live.restore_state(&snapshot).unwrap();
+    assert!(TestHost::<Core>::load(load.options(&[(key, "invalid")])).is_err());
+}
+
+#[test]
 fn invalid_states_are_atomic_at_the_machine_boundary() {
     let mut rom = common::counter(false);
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     let mut good = vec![0; core.state_bytes()];
     core.serialize(&mut good).unwrap();
     let mut unchanged = vec![0; good.len()];
@@ -118,13 +132,13 @@ fn invalid_states_are_atomic_at_the_machine_boundary() {
         bad[position] ^= 0x80;
         reject(&bad);
     }
-    let mut other = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut other = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     other.set_option("opposing_directions", "enabled").unwrap();
     let mut incompatible = vec![0; good.len()];
     other.serialize(&mut incompatible).unwrap();
     reject(&incompatible);
     rom[0x6010] ^= 1; // same header, size, mapper and program
-    let other = Core::load(Content::Bytes(&rom)).unwrap();
+    let other = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     other.serialize(&mut incompatible).unwrap();
     reject(&incompatible);
 }
@@ -134,12 +148,12 @@ fn image_identity_precedes_loader_padding_and_snapshots_do_not_embed_rom() {
     let mut rom = common::counter(false);
     rom[0x3000..0x4000].fill(0xd7);
     rom.push(0);
-    let first = Core::load(Content::Bytes(&rom)).unwrap();
+    let first = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     let mut state = vec![0; first.state_bytes()];
     first.serialize(&mut state).unwrap();
     assert!(!state.windows(64).any(|bytes| bytes == [0xd7; 64]));
     rom.push(0); // same mapped bytes after 8 KiB rounding
-    let mut second = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut second = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(first.state_bytes(), second.state_bytes());
     assert!(second.unserialize(&state).is_err());
 }
@@ -157,7 +171,7 @@ fn hirom_maximum_volatile_sram_and_live_option_survive_restore_across_reset() {
     rom[0xfffd] = 0x80;
     let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
     let option = "opposing_directions";
-    host.session().set_option(option, "enabled").unwrap();
+    host.session_mut().set_option(option, "enabled").unwrap();
     let size = host.session().state_bytes();
     assert!(host.save_ram().unwrap().is_empty());
     host.run_frames(1).unwrap();
@@ -174,7 +188,7 @@ fn hirom_maximum_volatile_sram_and_live_option_survive_restore_across_reset() {
     host.run_frames(1).unwrap();
     assert!(second == host.capture_state().unwrap());
     rom[0xffd6] = 2; // battery-backed storage is not in the payload
-    let battery = Core::load(Content::Bytes(&rom)).unwrap();
+    let battery = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(size - battery.state_bytes(), 512 * 1024);
 }
 

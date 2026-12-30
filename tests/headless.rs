@@ -4,7 +4,7 @@
 mod display;
 
 use native_retroflux_snes::Core;
-use retroflux_sdk::{Content, CoreError, Emulator, Step};
+use retroflux_sdk::{Content, CoreError, Emulator, Load, Step};
 use retroflux_test_host::TestHost;
 
 const ROM_PATH: &str = "RETROFLUX_SNES_ROM";
@@ -80,7 +80,7 @@ fn pseudo_hires_latches_at_frame_start_even_during_forced_blank() {
     for width in [256, 512] {
         host.run_frames(1).unwrap();
         assert_eq!(host.video.last_frame().unwrap().width, width);
-        assert_eq!(host.av.changes().last().unwrap().geometry.width, 256);
+        assert_eq!(host.av.changes().last().unwrap().geometry.width, width);
     }
 }
 
@@ -189,7 +189,7 @@ fn a_cartridge_runs_frames_without_faulting() {
     assert!(host.video.presentations() > before);
 
     // Work RAM and video RAM are exposed to the inspection views.
-    let core = Core::load(Content::Bytes(&rom)).unwrap();
+    let core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(core.system_ram().len(), 128 * 1024);
     assert_eq!(core.video_ram().len(), 64 * 1024);
     let _ = CoreError::from("ok");
@@ -279,10 +279,9 @@ fn snapshot_after_long_dma_keeps_the_partial_wide_raster_and_hdma_cursor() {
 }
 
 #[test]
-fn export_keeps_the_last_accepted_width_and_retries_after_rejection() {
-    use native_retroflux_snes::ExportCore;
-    use retroflux_core::{AvInfo, AvSink};
-    use retroflux_sdk::NativeSession;
+fn keep_the_last_accepted_width_and_retry_after_rejection() {
+    use retroflux_sdk::{AvInfo, NativeSession, host::AvSink};
+    use retroflux_test_host::{AudioRecorder, FrameRecorder};
 
     // The pinned libretro bridge normally accepts width locally. Exercise a
     // stricter exact-size SDK sink that rejects the first wide pictures.
@@ -294,11 +293,10 @@ fn export_keeps_the_last_accepted_width_and_retries_after_rejection() {
     }
     let rom = display::cartridge();
     let content = Content::Bytes(&rom);
-    let recorder = TestHost::<Core>::load(content).unwrap();
     let mut host = TestHost::from_session(
-        NativeSession::<ExportCore>::load(content).unwrap(),
-        recorder.video,
-        recorder.audio,
+        NativeSession::<Core>::load(content).unwrap(),
+        FrameRecorder::default(),
+        AudioRecorder::default(),
         FixedWidth(256),
     );
     let mut save = vec![0; 8192];

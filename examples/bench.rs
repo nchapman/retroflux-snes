@@ -1,8 +1,6 @@
 //! Native SDK throughput, not a hardware correctness test. See `mise run bench:compare`.
-mod archive;
-
 use native_retroflux_snes::Core;
-use retroflux_sdk::{Content, CoreError, Emulator, Region};
+use retroflux_sdk::{Content, CoreError, Emulator, Load, Region};
 use retroflux_test_host::{
     bench::{self, Inputs},
     workload::{self, Limits, Route},
@@ -94,9 +92,9 @@ fn selection(input: impl std::io::Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(route: &Route) -> Result<bench::Report, CoreError> {
-    let (rom, frames) = route.load(|path| archive::read(path, LIMITS.max_content))?;
+    let (rom, frames) = route.load_member(retroflux_libretro::read_archive_member_exact)?;
     let content = Content::Bytes(&rom);
-    if Core::load(content)?.region() != Region::Ntsc {
+    if Load::content(content).build::<Core>()?.region() != Region::Ntsc {
         return Err("expected NTSC cartridge".into());
     }
     let name = format!("{}/{}", route.suite, route.id);

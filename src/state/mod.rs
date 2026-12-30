@@ -10,7 +10,7 @@ mod tests;
 pub(crate) use codec::{Field, record, tags};
 use retroflux_state::{Error, Kind, Reader, Result, Writer};
 
-use crate::{Cpu, Machine, System, bus, io::Io, sa1::Sa1, system::PcWindow};
+use crate::{Core, Cpu, System, bus, io::Io, sa1::Sa1, system::PcWindow};
 
 const MAGIC: &[u8; 8] = b"RFLXSNES";
 const VERSION: u16 = 2;
@@ -21,7 +21,7 @@ const FIXED: usize = HEADER + Cpu::SIZE + System::SIZE + DIGEST;
 // the layout; the loaded cartridge alone determines the variable suffix.
 const _: () = assert!(FIXED + (512 << 10) + 32768 <= 64 << 20);
 
-impl<const EXACT_WIDTH: bool> Machine<EXACT_WIDTH> {
+impl Core {
     pub(crate) fn snapshot_size(&self) -> usize {
         FIXED
             + self.system.cart.volatile_bytes()

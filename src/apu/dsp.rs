@@ -276,7 +276,7 @@ crate::state::record!(Voice {
     t_envx_out,
 });
 
-// Machine::write_audio drains `out` at every successful step boundary.
+// Core::write_audio drains `out` at every successful step boundary.
 crate::state::record!(Dsp {
     regs, external, voices, echo_hist, echo_hist_pos, every_other_sample, kon, noise,
     counter, echo_offset, echo_length, phase, kon_check, new_kon, endx_buf, envx_buf,

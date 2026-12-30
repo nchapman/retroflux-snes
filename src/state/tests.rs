@@ -1,13 +1,14 @@
 //! Exercise structural checks with valid checksums below the SDK boundary.
 use super::*;
-use crate::{Content, Core, Emulator};
+use crate::{Core, Emulator};
+use retroflux_sdk::{Content, Load};
 
 fn machine() -> Core {
     let mut rom = vec![0; 0x8000];
     rom[..2].copy_from_slice(&[0x80, 0xfe]); // BRA -2
     rom[0x7fd5] = 0x20;
     rom[0x7ffd] = 0x80;
-    Core::load(Content::Bytes(&rom)).unwrap()
+    Load::content(Content::Bytes(&rom)).build::<Core>().unwrap()
 }
 
 fn capture(core: &Core) -> Vec<u8> {
@@ -131,7 +132,7 @@ fn enhanced(mode: u8, chip: u8) -> Core {
     rom[..2].copy_from_slice(&[0x80, 0xfe]);
     rom[0x7fd5..0x7fd9].copy_from_slice(&[mode, chip, 5, 3]);
     rom[0x7ffd] = 0x80;
-    Core::load(Content::Bytes(&rom)).unwrap()
+    Load::content(Content::Bytes(&rom)).build::<Core>().unwrap()
 }
 
 #[test]
@@ -157,7 +158,7 @@ fn sa1_restores_shared_ram_and_pending_reset_without_rewinding_battery() {
         core.system.cart.sram_mut()[0] = 12;
         core.system.sa1.as_mut().unwrap().board.iram[10] = 72;
         let state = capture(&core);
-        core.reset();
+        core.reset().unwrap();
         core.system.cart.sram_mut()[0] = 42;
         core.unserialize(&state).unwrap();
         let board = &core.system.sa1.as_ref().unwrap().board;
@@ -177,14 +178,14 @@ fn dsp2_resumes_both_halves_of_a_transfer_without_rewinding_saves() {
     sys.poke(9, 0x206000);
     sys.write_word(0x1234, 0xbfbffe, bus::Wrap::Bank);
     let pending = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     core.system.poke(42, 0x700000);
     core.unserialize(&pending).unwrap();
     assert_eq!(core.system.peek(0x700000), 42);
     core.system.write_word(0x100, 0xa06000, bus::Wrap::Bank);
     assert_eq!(core.system.peek(0x208000), 0);
     let reading = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x206000), 0xff);
     core.unserialize(&reading).unwrap();
     assert_eq!(core.system.read_word(0x3f6ffe, bus::Wrap::Bank), 0x1234);
@@ -205,7 +206,7 @@ fn dsp4_reset_drops_reply_and_restore_resumes_object_stream() {
     }
     assert_eq!(core.system.peek(0xbf8000), 40);
     let state = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x308000), 0xff);
     core.unserialize(&state).unwrap();
     assert_eq!(core.system.peek(0x308000), 0);
@@ -233,7 +234,7 @@ fn obc1_keeps_object_pages_and_packed_attributes_separate_from_saves() {
     let state = capture(&core);
     core.system.poke(1, 0x007ff5);
     assert_eq!(core.system.peek(0x007ff0), 0xff);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x007c14), 0xff);
     core.system.poke(0x66, 0x701c14);
     core.unserialize(&state).unwrap();
@@ -251,7 +252,7 @@ fn dsp1_mirrors_status_and_preserves_fractional_multiply_mid_packet() {
     sys.poke(0, 0x208000);
     sys.write_word(0x4000, 0xbfa000, bus::Wrap::Bank);
     let state = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     core.unserialize(&state).unwrap();
     core.system.write_word(0xc000, 0xa08000, bus::Wrap::Bank);
     assert_eq!(core.system.peek(0x20c000), 0x80);
@@ -264,7 +265,7 @@ fn srtc_preserves_host_calendar_but_restores_the_serial_cursor() {
     let mut rom = vec![0; 0x50_0000];
     rom[0x40_ffd5..0x40_ffd9].copy_from_slice(&[0x35, 0x55, 13, 3]);
     rom[0x40_fffd] = 0x80;
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(core.rtc_bytes(), 20);
     assert_eq!(core.save_ram_bytes(), 8192);
     let write = |core: &mut Core, second| {
@@ -278,7 +279,7 @@ fn srtc_preserves_host_calendar_but_restores_the_serial_cursor() {
     write(&mut core, 3);
     core.unserialize(&state).unwrap();
     assert_eq!(core.system.peek(0x802800), 3);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x802800), 15);
     assert_eq!(core.system.peek(0x802800), 3);
     for _ in 0..11 {
@@ -313,10 +314,10 @@ fn standalone_adx_snapshot_rewinds_only_the_unexported_ram_tail() {
     rom[0x10..0x1e].copy_from_slice(b"SFC-ADX BACKUP");
     rom[0x7fd5] = 0x30;
     rom[0x7ffd] = 0x80;
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     core.system.write_word(0x4321, 0x70bfff, bus::Wrap::Bank);
     let state = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.read_word(0xf3bfff, bus::Wrap::Bank), 0x4321);
     core.system.write_word(0x6543, 0xf3bfff, bus::Wrap::Bank);
     core.unserialize(&state).unwrap();
@@ -330,7 +331,7 @@ fn c4_dma_and_math_resume_from_volatile_ports_without_a_save() {
     rom[0x7ffd] = 0x80;
     rom[0x6000] = 0x5a;
     rom[0x8001..0x8007].copy_from_slice(&[0xfe, 0xff, 0xff, 7, 0, 0]);
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     let sys = &mut core.system;
     assert_eq!(sys.cart.battery_bytes(), 0);
     assert!(!sys.cart.has_sram());
@@ -345,7 +346,7 @@ fn c4_dma_and_math_resume_from_volatile_ports_without_a_save() {
     sys.poke(0xff, 0x007f5e);
     assert_eq!(sys.peek(0x807f5e), 0);
     let state = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x007f43), 0);
     assert_eq!(core.system.peek(0x006000), 0);
     core.unserialize(&state).unwrap();
@@ -357,7 +358,7 @@ fn c4_dma_and_math_resume_from_volatile_ports_without_a_save() {
     core.system.poke(0x54, 0x007f4f);
     assert_eq!(core.system.peek(0x3f7f83), 196);
     assert_eq!(core.system.peek(0x007f88), 0);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x007f83), 0);
 }
 
@@ -366,7 +367,7 @@ fn seta(chip: u8, size: u8) -> Core {
     rom[..2].copy_from_slice(&[0x80, 0xfe]);
     rom[0x7fd5..=0x7fd8].copy_from_slice(&[0x30, chip, size, 0]);
     rom[0x7ffd] = 0x80;
-    let core = Core::load(Content::Bytes(&rom)).unwrap();
+    let core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(core.save_ram_bytes(), 4096);
     let mut save = vec![0xff; 4096];
     core.init_save_ram(&mut save);
@@ -395,7 +396,7 @@ fn seta_st010_control_and_execute_are_latches_not_battery_bytes() {
     core.system.poke(4, 0x68_0020);
     core.system.poke(7, 0xf0_8000);
     core.unserialize(&state).unwrap();
-    core.reset();
+    core.reset().unwrap();
     let s = &mut core.system;
     assert_eq!(s.peek(0x68_1020), 6);
     assert_eq!(s.peek(0x68_1021), 3);
@@ -493,7 +494,7 @@ fn gsu_runs_from_rom_and_restores_only_volatile_ram() {
     rom[0x7ffd] = 0x80;
     // IWT R0,#$1234; IBT R2,#3; STW (R2); STOP
     rom[..7].copy_from_slice(&[0xf0, 0x34, 0x12, 0xa2, 3, 0x32, 0]);
-    let mut live = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut live = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(live.system.cart.battery_bytes(), 0x8000);
     live.system.poke(0x18, 0x303a);
     live.system.poke(0x80, 0x80301f);
@@ -519,7 +520,7 @@ fn pal_fields_give_the_gsu_and_apu_all_312_scanlines() {
     rom[0x7ffd] = 0x80;
     // Count four-instruction loops: IWT R13,#$8103; INC R2; NOP; JMP R13; NOP.
     rom[0x100..0x107].copy_from_slice(&[0xfd, 3, 0x81, 0xd2, 1, 0x9d, 1]);
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     core.system.poke(0x18, 0x303a);
     core.system.poke(0x81, 0x301f);
     assert_eq!(core.system.clock.v_max, 312);
@@ -533,7 +534,7 @@ fn pal_fields_give_the_gsu_and_apu_all_312_scanlines() {
     core.system.drain_audio(|_| ());
     assert!((312 * 1364 - 32..312 * 1364 + 32).contains(&(core.system.clock.absolute - start)));
     let state = capture(&core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.clock.v_max, 312);
     core.unserialize(&state).unwrap();
     assert_eq!(core.system.clock.v_max, 312);
@@ -618,7 +619,7 @@ fn gsu_snapshot_preserves_a_prefetched_instruction_and_line_budget() {
         capture(core)
     };
     let completed = finish(&mut core);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x3006), 0);
     core.unserialize(&checkpoint).unwrap();
     assert!(finish(&mut core) == completed);
@@ -641,7 +642,7 @@ fn a_moved_render_event_survives_restore_only_at_its_own_position() {
         rom[0x7fc0..0x7fd6].fill(b' ');
         rom[0x7fc0..0x7fc0 + title.len()].copy_from_slice(title);
         rom[0x7ffd] = 0x80;
-        Core::load(Content::Bytes(&rom)).unwrap()
+        Load::content(Content::Bytes(&rom)).build::<Core>().unwrap()
     };
     let mut live = load(b"NHL '94");
     let mut plain = load(b"");

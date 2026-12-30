@@ -1,18 +1,15 @@
 //! Read a complete, private acceptance workload from pinned Lab.
 
-mod archive;
-
 use std::io::{self, Read, Write};
 
 use native_retroflux_snes::{
     Core,
     registers::{self, Rows},
 };
-use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Region, Step};
+use retroflux_sdk::{Content, CoreError, Emulator, Region, Step};
+use retroflux_test_host::TestHost;
 use retroflux_test_host::workload::{self, Limits, Route};
-use retroflux_test_host::{AudioCount, LatestAv, VideoCount};
 use retroflux_trace::registers::{merge, report as rows_json};
 use serde_json::{Value, json};
 
@@ -49,23 +46,15 @@ fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Rows, CoreError> {
-    let (rom, mut movie) = row.open(|path| archive::read(path, LIMITS.max_content))?;
-    let mut session = NativeSession::<Core>::load(Content::Bytes(&rom))?;
-    if session.region() != Region::Ntsc {
+    let (rom, mut movie) = row.open_member(retroflux_libretro::read_archive_member_exact)?;
+    let mut player = TestHost::<Core>::load_counting(Content::Bytes(&rom))?;
+    if player.session().region() != Region::Ntsc {
         return Err("expected NTSC cartridge".into());
     }
-    let mut video = VideoCount::default();
-    let mut audio = AudioCount::default();
-    let mut av = LatestAv::default();
     let (result, rows) = registers::capture(|| -> Result<(), CoreError> {
         for _ in 0..movie.frames() {
             let mut input = Frame(movie.read_frame()?);
-            let mut host = Host {
-                input: &mut input,
-                video: &mut video,
-                audio: &mut audio,
-                av: &mut av,
-            };
+            let (session, mut host) = player.parts_with_input(&mut input);
             if session.step(&mut host)? != Step::Continue {
                 return Err("unexpected core shutdown".into());
             }

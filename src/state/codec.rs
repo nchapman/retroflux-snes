@@ -1,13 +1,9 @@
 //! Fixed-width fields, decoded into a fresh, already allocated candidate.
 //! Never take a collection length, allocation size or pointer from the wire.
 
-use retroflux_state::{Error, Kind, Reader, Result, State, Writer};
+use retroflux_state::{Error, Kind, Reader, Result, Writer};
 
-pub(crate) trait Field {
-    const SIZE: usize;
-    fn save(&self, out: &mut Writer<'_>) -> Result<()>;
-    fn load(&mut self, input: &mut Reader<'_>) -> Result<()>;
-}
+retroflux_state::state_fields!(pub(crate) Field, Error, const SIZE, save, load);
 
 macro_rules! record {
     ($($layout:tt)*) => {
@@ -25,24 +21,6 @@ macro_rules! tags {
 }
 pub(crate) use tags;
 
-macro_rules! scalars {
-    ($($ty:ty),+) => { $(
-        impl Field for $ty {
-            const SIZE: usize = <Self as State>::SIZE;
-
-            fn save(&self, out: &mut Writer<'_>) -> Result<()> {
-                out.write(self)
-            }
-
-            fn load(&mut self, input: &mut Reader<'_>) -> Result<()> {
-                *self = input.read()?;
-                Ok(())
-            }
-        }
-    )+ };
-}
-scalars!(bool, u8, i8, u16, i16, u32, i32, u64, i64);
-
 // Only small DSP ring indices are stored as usize in the machine.
 impl Field for usize {
     const SIZE: usize = 1;
@@ -59,24 +37,6 @@ impl Field for usize {
 }
 
 record!((i16, i16) { 0, 1 } skip { .. });
-
-impl<T: Field, const N: usize> Field for [T; N] {
-    const SIZE: usize = N * T::SIZE;
-
-    fn save(&self, out: &mut Writer<'_>) -> Result<()> {
-        for item in self {
-            item.save(out)?;
-        }
-        Ok(())
-    }
-
-    fn load(&mut self, input: &mut Reader<'_>) -> Result<()> {
-        for item in self {
-            item.load(input)?;
-        }
-        Ok(())
-    }
-}
 
 impl<const N: usize> Field for Box<[u8; N]> {
     const SIZE: usize = N;

@@ -229,9 +229,10 @@ fn spc7110_rtc_serial_calendar_hold_and_rounding() {
 
 #[test]
 fn spc7110_snapshot_resumes_partial_tiles_and_excludes_persistent_bytes() {
-    use crate::{Content, Core, Emulator};
+    use crate::Core;
+    use retroflux_sdk::{Content, Load};
     let rom = image(true);
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     for entry in 1..=3 {
         let s = &mut core.system;
         s.poke(entry, 0x4804);

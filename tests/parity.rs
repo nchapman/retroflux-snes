@@ -1,13 +1,15 @@
 //! Run after building the workspace so we load the matching debug export.
 mod common;
+#[path = "common/display.rs"]
+mod display;
 
-use native_retroflux_snes::Core;
+use native_retroflux_snes::{Core, EXPORT_GEOMETRY};
 use retroflux_compare::{
     Channel,
     parity::{Frame, Parity, buttons},
 };
-use retroflux_core::SaveRam;
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegion};
+use retroflux_sdk::host::SaveRam;
 use retroflux_sdk::{Button, Content, CoreError, NativeSession};
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
@@ -25,6 +27,12 @@ fn sa1_message() -> Vec<u8> {
     probe
 }
 
+fn workspace_export() -> std::io::Result<std::path::PathBuf> {
+    let executable = std::env::current_exe()?;
+    let debug = executable.parent().unwrap().parent().unwrap();
+    Ok(debug.join(format!("{DLL_PREFIX}retroflux_snes_libretro{DLL_SUFFIX}")))
+}
+
 #[test]
 #[ignore = "requires cargo build --locked --workspace; run by mise run check"]
 fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(), CoreError> {
@@ -32,12 +40,9 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     let rom = common::counter(true);
     let content = dir.path().join("counter.sfc");
 
-    let library = std::env::current_exe()?
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("{DLL_PREFIX}retroflux_snes_libretro{DLL_SUFFIX}"));
+    let library = workspace_export()?;
+    // In debug builds each local pair reserves stack space for a whole
+    // machine. Leave room for the cdylib to construct its own copy.
     let start = |image: &[u8]| -> Result<_, CoreError> {
         std::fs::write(&content, image)?;
         let native = NativeSession::<Core>::load(Content::Bytes(image))?;
@@ -50,12 +55,18 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
         // SAFETY: only this workspace's synchronous export is loaded; each
         // deinit clears the export before we reinitialize it on this thread.
         let core = unsafe { LibretroCore::open_reusable(&library) }?;
-        Ok(Parity::start(native, |host| {
-            let mut session = core.start(host, Some(&content), dirs)?;
-            assert_eq!(session.save_ram_size(host)?, save_size);
-            Ok(session)
-        })?)
+        Ok(Box::new(Parity::start_with_geometry(
+            native,
+            EXPORT_GEOMETRY,
+            |host| {
+                let mut session = core.start(host, Some(&content), dirs)?;
+                assert_eq!(session.save_ram_size(host)?, save_size);
+                Ok(session)
+            },
+        )?))
     };
+    check_display_modes(*start(&display::cartridge())?)?;
+
     let mut pair = start(&rom)?;
     let mut save = vec![0xe9; 8192];
     pair.restore_battery(&save)?;
@@ -125,20 +136,8 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
         pair.step(Frame::default())?;
         pair.close(LibretroSession::close)?;
     }
-    check_gsu(start(&gsu_counter())?)?;
-    let probe = sa1_message();
-    let mut pair = start(&probe)?;
-    pair.step(Frame::default())?;
-    let ram = pair.memory(Channel::System, |s, host| {
-        s.read_memory(host, MemoryRegion::SystemRam)
-    })?;
-    assert_eq!(ram[0x10] & 15, 11);
-    let state = pair.checkpoint()?;
-    pair.reset(LibretroSession::reset)?;
-    pair.restore(&state)?;
-    assert!(pair.checkpoint()? == state);
-    pair.step(Frame::default())?;
-    pair.close(LibretroSession::close)?;
+    check_gsu(*start(&gsu_counter())?)?;
+    check_sa1(*start(&sa1_message())?)?;
 
     spc7110(start)?;
     let mut clock = vec![0; 0x50_0000];
@@ -154,7 +153,41 @@ fn native_and_export_share_saves_snapshots_and_cartridge_devices() -> Result<(),
     assert_eq!(&rtc[6..13], &[1, 0, 1, 0, 0, 10, 6]);
     pair.close(LibretroSession::close)?;
 
-    check_sdd1(start(&sdd1_probe())?, &save)
+    check_sdd1(*start(&sdd1_probe())?, &save)
+}
+
+fn check_display_modes(mut display: Parity<Core, LibretroSession>) -> Result<(), CoreError> {
+    let mut settings = vec![0; 8192];
+    for (mode, width, height) in [
+        (0, 256u32, 224u32),
+        (8, 512, 224),
+        (12, 512, 239),
+        (0, 256, 224),
+    ] {
+        settings[0] = mode;
+        display.restore_battery(&settings)?;
+        display.step(Frame::default())?;
+        let output = display.step(Frame::default())?;
+        assert_eq!(&output.video[..4], &width.to_le_bytes());
+        assert_eq!(&output.video[4..8], &height.to_le_bytes());
+    }
+    display.close(LibretroSession::close)?;
+    Ok(())
+}
+
+fn check_sa1(mut pair: Parity<Core, LibretroSession>) -> Result<(), CoreError> {
+    pair.step(Frame::default())?;
+    let ram = pair.memory(Channel::System, |s, host| {
+        s.read_memory(host, MemoryRegion::SystemRam)
+    })?;
+    assert_eq!(ram[0x10] & 15, 11);
+    let state = pair.checkpoint()?;
+    pair.reset(LibretroSession::reset)?;
+    pair.restore(&state)?;
+    assert!(pair.checkpoint()? == state);
+    pair.step(Frame::default())?;
+    pair.close(LibretroSession::close)?;
+    Ok(())
 }
 
 fn check_sdd1(mut pair: Parity<Core, LibretroSession>, save: &[u8]) -> Result<(), CoreError> {
@@ -229,7 +262,7 @@ fn c4_probe() -> Vec<u8> {
 }
 
 fn spc7110(
-    start: impl FnOnce(&[u8]) -> Result<Parity<Core, LibretroSession>, CoreError>,
+    start: impl FnOnce(&[u8]) -> Result<Box<Parity<Core, LibretroSession>>, CoreError>,
 ) -> Result<(), CoreError> {
     // SPC7110: stream a byte to battery RAM and set an RTC digit. A reset
     // must restart the device without taking either save away from the host.

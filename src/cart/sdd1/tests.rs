@@ -1,5 +1,6 @@
 //! Synthetic S-DD1 cartridges. No external ROMs or compressed art.
-use crate::{Content, Core, Emulator, System};
+use crate::{Core, Emulator, System};
+use retroflux_sdk::{Content, Load};
 
 fn image(battery: bool) -> Vec<u8> {
     let mut rom = vec![0; if battery { 0x60_0000 } else { 0x40_0000 }];
@@ -31,7 +32,10 @@ fn sdd1_mixed_rom_windows_and_latched_page_selection() {
         chunk[0x1234] = bank as u8;
         chunk[0x9234] = 0x80 | bank as u8;
     }
-    let mut sys = Core::load(Content::Bytes(&rom)).unwrap().system;
+    let mut sys = Load::content(Content::Bytes(&rom))
+        .build::<Core>()
+        .unwrap()
+        .system;
     assert_eq!(sys.peek(0x009234), 0);
     assert_eq!(sys.peek(0x819234), 0x80);
     assert_eq!(sys.peek(0x631234), 3);
@@ -55,7 +59,7 @@ fn sdd1_mixed_rom_windows_and_latched_page_selection() {
 fn sdd1_snapshot_rearms_dma_without_rewinding_battery() {
     let mut rom = image(true);
     rom[0x50_0000..0x50_0004].copy_from_slice(&[3, 92, 165, 238]);
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     assert_eq!(core.save_ram_bytes(), 8192);
     core.system.poke(5, 0x4804);
     core.system.poke(1, 0x4800);
@@ -64,7 +68,7 @@ fn sdd1_snapshot_rearms_dma_without_rewinding_battery() {
     assert_eq!(core.system.peek(0x700000), 0x12);
     let mut state = vec![0; core.state_bytes()];
     core.serialize(&mut state).unwrap();
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(core.system.peek(0x4804), 0);
     assert_eq!(core.system.peek(0x4801), 0);
     core.system.poke(0x67, 0x716000);
@@ -109,7 +113,7 @@ fn sdd1_all_plane_and_history_modes_on_dense_and_sparse_streams() {
             }
             block[0] = (mode as u8) << 4 | 3;
         }
-        let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+        let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
         assert_eq!(core.save_ram_bytes(), 0);
         let sys = &mut core.system;
         sys.poke(1, 0x4800);
@@ -129,7 +133,10 @@ fn sdd1_zero_count_outputs_a_full_bank_even_at_the_end_of_rom() {
     rom[..256].fill(0xff);
     rom[0x3f_0000..0x3f_0100].fill(0xff);
     rom[0x3f_ffff] = 0xc0;
-    let mut sys = Core::load(Content::Bytes(&rom)).unwrap().system;
+    let mut sys = Load::content(Content::Bytes(&rom))
+        .build::<Core>()
+        .unwrap()
+        .system;
     let untouched = sys.wram[0x10000];
     sys.poke(1, 0x4800);
     sys.poke(1, 0x4801);
