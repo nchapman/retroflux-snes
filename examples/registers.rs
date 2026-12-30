@@ -15,11 +15,18 @@ use retroflux_trace::registers::{merge, report as rows_json};
 use serde_json::{Value, json};
 
 const PROJECT: &str = env!("CARGO_PKG_NAME");
-const PLANS: &[(&str, &str, &str)] = &[(
-    "ntsc",
-    "ntsc",
-    include_str!("../suites/gameplay/acceptance/ntsc.json"),
-)];
+const PLANS: &[(&str, &str, &str)] = &[
+    (
+        "ntsc",
+        "ntsc",
+        include_str!("../suites/gameplay/acceptance/ntsc.json"),
+    ),
+    (
+        "shared-snes",
+        "ntsc",
+        include_str!("../suites/gameplay/acceptance/shared-snes.json"),
+    ),
+];
 const RANGES: [[u32; 2]; 4] = [
     [0x2100, 0x21ff],
     [0x4016, 0x4017],
@@ -27,10 +34,10 @@ const RANGES: [[u32; 2]; 4] = [
     [0x4300, 0x437f],
 ];
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 
 fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
@@ -40,7 +47,7 @@ fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Rows, CoreError> {
-    let (rom, mut movie) = row.open(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, mut movie) = row.open(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     let mut session = NativeSession::<Core>::load(Content::Bytes(&rom))?;
     if session.region() != Region::Ntsc {
         return Err("expected NTSC cartridge".into());

@@ -4,7 +4,8 @@
   hosts. Original LoROM probes compare RGB565 output, audio and battery RAM,
   including 512-dot pictures and accepted/rejected overscan.
 - **L1 — reference baseline frozen.** The [NTSC plan](suites/gameplay/README.md)
-  covers 50 games from power-on (106,560 steps). Reference self-replay and a
+  covers 50 games from power-on (106,560 steps). `shared-snes` adds 100
+  required gameplay routes. Reference self-replay and a
   deliberate AV mismatch are controls, not evidence of candidate parity.
   Independent reproduction on another machine remains outstanding.
 - **L2 — machine implemented, validation ongoing.** The CPU, bus, scheduler,
@@ -28,7 +29,7 @@
   Retain Nick Chapman's [MIT starter notice](NOTICE-Retroflux) and follow the
   [distribution checklist](RELEASE.md#distribution) for each build.
 
-## Compatibility gaps outside NTSC acceptance
+## Cartridge compatibility gaps
 
 Source assessment and synthetic probes, not gameplay evidence. The comparator is the
 Snes9x contributors’ [libretro Snes9x 1.63, af870e0](https://github.com/libretro/snes9x/tree/af870e0e46e02c64818d02db221040cc06d4aafc).
@@ -68,7 +69,7 @@ is separate. Observe behavior only; do not import code, tables or firmware.
   This does not implement flash packs, dynamic mapping, PSRAM or streams.
 - **Experimental cartridge devices.** [Header decoding](src/cart.rs) selects
   C4, the three DSP-1 mappings, DSP-2, DSP-4, OBC1, S-DD1, S-RTC and SPC7110. DSP-3 still
-  fails at load. These additions are outside the frozen NTSC gameplay set.
+  fails at load. These devices were outside the original `ntsc` plan.
   Neutral launch comparisons do not establish playability. In particular,
   OBC1 object RAM does not provide a Super Scope controller.
 - **[C4](src/cart/c4/mod.rs)** maps an 8 KiB volatile workspace in LoROM
@@ -116,7 +117,7 @@ is separate. Observe behavior only; do not import code, tables or firmware.
 
 ## Next steps when accuracy work resumes
 
-**Paused with 50/50 NTSC acceptance routes matching.**
+**Before `shared-snes`: 50/50 `ntsc` routes matched.**
 [Register coverage](docs/quality.md#inspect-register-accesses-during-frozen-gameplay)
 found just 18 OAM reads (`$2138`) across three routes and 476 CGRAM reads
 (`$213B`) across two. These counts don't establish correct readback.

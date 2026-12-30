@@ -21,7 +21,7 @@ pixel width or an audio batch size. Defer PAL, further enhancement chips, MSU-1,
 multitaps and special controllers. Identify unsupported boards explicitly;
 a game title is not a mapper and an unsupported chip is not plain LoROM.
 
-### Cartridge observations outside acceptance
+### Experimental cartridge observations
 
 The experimental cartridge devices use the same Snes9x pin and noncommercial
 [license and contributor credits](https://github.com/libretro/snes9x/blob/af870e0e46e02c64818d02db221040cc06d4aafc/LICENSE#L47-L102)
@@ -38,7 +38,7 @@ and exported save size. ST010 uses generated integer trigonometry and a
 reciprocal-depth projection, not reference data. Original cartridge
 probes exercise ports, arithmetic, reset and snapshot continuation. No
 reference code, data tables or chip firmware ship here. See the
-[known differences](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance).
+[known differences](ROADMAP.md#cartridge-compatibility-gaps).
 
 For SPC7110, the port and coding descriptions in Martin Korth’s
 [Fullsnes](https://problemkaputt.de/fullsnes.htm#snescartspc7110datadecompressor3games)

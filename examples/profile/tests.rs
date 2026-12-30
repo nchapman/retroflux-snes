@@ -83,7 +83,7 @@ fn bounded_verified_selection_only() -> Result<(), CoreError> {
         ("candidate_options", json!(["x=y"])),
         ("recording_checksum", json!("0".repeat(64))),
         ("content_id", json!("0".repeat(64))),
-        ("frames", json!(500001)),
+        ("frames", json!(LIMITS.max_frames + 1)),
     ] {
         let old = workload["cases"][0][key].take();
         workload["cases"][0][key] = value;
@@ -91,7 +91,7 @@ fn bounded_verified_selection_only() -> Result<(), CoreError> {
         workload["cases"][0][key] = old;
     }
     let mut second = workload["cases"][0].clone();
-    second["id"] = json!("second");
+    second["suite"] = json!("shared-snes");
     workload["cases"].as_array_mut().unwrap().push(second);
     let mut out = Vec::new();
     run(
@@ -105,7 +105,7 @@ fn bounded_verified_selection_only() -> Result<(), CoreError> {
         .collect::<Result<Vec<Value>, _>>()?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["name"], "ntsc/probe");
-    assert_eq!(rows[1]["name"], "ntsc/second");
+    assert_eq!(rows[1]["name"], "shared-snes/probe");
     assert_eq!(rows[1]["ns"].as_array().unwrap().len(), 3);
     let options = parse("--mode sample")?;
     assert!(selection(&mut format!("{workload}\n").as_bytes(), &options).is_err());

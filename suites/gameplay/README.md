@@ -1,6 +1,6 @@
 # NTSC gameplay verification
 
-The [acceptance plan](acceptance/ntsc.json) pins reviewed AI inputs via the
+The original [acceptance plan](acceptance/ntsc.json) pins reviewed AI inputs via the
 [plan and lock digests](acceptance/ntsc.sha256). The [presets](presets/ntsc.json)
 are for new trials, not reproducing the frozen bytes. Keep authorized ZIPs,
 recordings, lock and review reports private under `.retroflux/gameplay/ntsc/`.
@@ -39,7 +39,49 @@ mise run lab -- suite run .retroflux/gameplay/ntsc/lock.json \
   --reference "$core" --candidate "$core" --candidate-option snes9x_overscan=auto
 ```
 
-## Evidence
+## Shared gameplay
+
+`mise run verify` rebuilds the candidate and checks **150 acceptance cases**:
+`ntsc` plus [**shared-snes**](acceptance/shared-snes.json) (100 reviewed gameplay
+routes, 499,310 steps). These are not neutral boots. Earlier parity results
+cover only `ntsc`. The fast pilot is for triage, not a substitute for the
+full gate. Always specify both IDs because case names can repeat:
+
+```sh
+mise run build:export &&
+  mise run lab -- --local retroflux.local.toml suite run --suite shared-snes --case super-mario-kart
+```
+
+Lab exits 0 for a match, 1 for differences and 2 for a blocked run.
+Report differences without changing the recordings or pins.
+
+### Restore on a new checkout
+
+Configure trusted paths in `retroflux.local.toml` and set `ROM_LIBRARY` to
+an absolute path to the exact cartridge library. From the port root, create
+a **new** ignored workspace. Copy the recordings (do not symlink them) and
+approved review from the sibling checkout. Only `roms/` is a link.
+
+```sh
+(
+  set -eu
+  src=../retroflux/regressions/snes
+  work=.retroflux/gameplay/shared-snes
+  mkdir -p .retroflux/gameplay
+  mkdir "$work"
+  cp -RL "$src/recordings" "$work/recordings"
+  cp "$src/baseline.json" "$work/review.json"
+  ln -s "${ROM_LIBRARY:?set the exact library path}" "$work/roms"
+  mise run lab -- --local retroflux.local.toml suite freeze --suite shared-snes
+)
+```
+
+Project freeze enforces the [approved lock digest](acceptance/shared-snes.sha256)
+(`--expect-lock-sha256`). If restoration fails, check the inputs and reference
+build; never repin or generate replacement trials. Restore the other suites
+separately before running `mise run doctor`.
+
+## Original `ntsc` evidence
 
 The NTSC suite covers **50 distinct games** from power-on: 39 routes of
 1,920 steps and 11 of 2,880 (106,560 total). The original 22 retain their

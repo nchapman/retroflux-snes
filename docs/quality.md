@@ -105,12 +105,12 @@ the [native runner](../examples/registers.rs). It rechecks input identities
 and plays every step from a fresh load using SDK defaults. No reference,
 new recordings, external saves or decision server. Keep reports private:
 they include case and input identities. Use only successful output. The
-runner rejects incomplete rosters, option overrides, workloads over 256 KiB
-and groups over 500,000 steps. The shared workload reader checks the exact
-public acceptance roster before replay. Each ZIP must have exactly one regular
+runner rejects incomplete rosters, option overrides, workloads over 512 KiB
+and groups over 750,000 steps. The shared workload reader checks the exact
+public acceptance roster before replay. Each archive must have exactly one regular
 file matching the exported member name, and each loaded cartridge must select
 NTSC. Use trusted, immutable files: the runner
-preflights file sizes (64 MiB each) and limits ROMs to 64 MiB. Lab's ZIP
+preflights file sizes (64 MiB each) and limits ROMs to 64 MiB. Lab's archive
 and recording readers reopen paths; don't modify inputs during verification
 or replay.
 
@@ -147,7 +147,7 @@ mise run bench:compare -- HEAD --pairs 4
 
 For authorized private NTSC acceptance inputs, pipe a verified Lab export
 directly to either command. Unlike register coverage, these commands accept
-a filtered selection. Use the same file, frame, ZIP and default-option rules
+a filtered selection. Use the same file, frame, archive and default-option rules
 as above. Keep workload JSON, diagnostics and results private.
 
 ```sh

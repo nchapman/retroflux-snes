@@ -16,10 +16,10 @@ use serde_json::json;
 mod digest;
 
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
@@ -47,7 +47,7 @@ impl Options {
             let value = args.next().ok_or("missing option value")?;
             let count = || -> Result<usize, CoreError> {
                 let n = value.parse::<usize>()?;
-                if n == 0 || n as u64 > LIMITS.max_frames {
+                if n == 0 || n > 500_000 {
                     return Err("expected a positive count within the frame budget".into());
                 }
                 Ok(n)
@@ -224,7 +224,10 @@ fn selection(input: &mut impl BufRead, options: &Options) -> Result<Vec<Route>, 
         workload::read(input, project, LIMITS)?
     };
     for route in &routes {
-        if route.group != "acceptance" || route.suite != "ntsc" || route.mode != "ntsc" {
+        if route.group != "acceptance"
+            || !matches!(route.suite.as_str(), "ntsc" | "shared-snes")
+            || route.mode != "ntsc"
+        {
             return Err("expected NTSC acceptance routes".into());
         }
         options.window(route.frames as usize)?;
@@ -234,7 +237,8 @@ fn selection(input: &mut impl BufRead, options: &Options) -> Result<Vec<Route>, 
 
 fn run(options: Options, mut input: impl BufRead, mut out: impl Write) -> Result<(), CoreError> {
     for route in selection(&mut input, &options)? {
-        let (rom, script) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+        let (rom, script) =
+            route.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
         let content = Content::Bytes(&rom);
         if Core::load(content)?.region() != Region::Ntsc {
             return Err("expected NTSC cartridge".into());

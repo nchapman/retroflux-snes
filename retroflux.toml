@@ -31,6 +31,13 @@ pins = "suites/gameplay/acceptance/ntsc.sha256"
 # F-Zero changes battery RAM outside the ordinary midpoint replay.
 saves = { minimum_routes = 1 }
 
+[suites.shared-snes]
+mode = "ntsc"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-snes.json"
+workspace = "gameplay/shared-snes"
+pins = "suites/gameplay/acceptance/shared-snes.sha256"
+
 [suites.tas-snes]
 mode = "ntsc-tas"
 group = "diagnostics"

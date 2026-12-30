@@ -7,10 +7,10 @@ use retroflux_test_host::{
 };
 
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 
 fn lorom(code: &[u8]) -> Vec<u8> {
@@ -81,17 +81,18 @@ fn cpu_probe() -> Vec<u8> {
 
 fn selection(input: impl std::io::Read) -> Result<Vec<Route>, CoreError> {
     let routes = workload::read(input, env!("CARGO_PKG_NAME"), LIMITS)?;
-    if routes
-        .iter()
-        .any(|r| r.group != "acceptance" || r.suite != "ntsc" || r.mode != "ntsc")
-    {
+    if routes.iter().any(|r| {
+        r.group != "acceptance"
+            || !matches!(r.suite.as_str(), "ntsc" | "shared-snes")
+            || r.mode != "ntsc"
+    }) {
         return Err("expected NTSC acceptance routes".into());
     }
     Ok(routes)
 }
 
 fn replay(route: &Route) -> Result<bench::Report, CoreError> {
-    let (rom, frames) = route.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, frames) = route.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     let content = Content::Bytes(&rom);
     if Core::load(content)?.region() != Region::Ntsc {
         return Err("expected NTSC cartridge".into());

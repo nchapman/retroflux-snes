@@ -1,0 +1,1309 @@
+{
+  "version": 1,
+  "reference_options": [
+    "snes9x_overscan=auto"
+  ],
+  "cases": [
+    {
+      "id": "super-mario-kart",
+      "content": "roms/Super Mario Kart (USA).sfc.zst",
+      "recording": "recordings/super-mario-kart.rfr",
+      "goal": "Drive your kart around the visible track, steer past hazards and use collected items to keep progressing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1564,
+          "label": "Mario has driven off the starting grid onto the dirt beside the striped curb in eighth place."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "mega-man-x",
+      "content": "roms/Mega Man X (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/mega-man-x.rfr",
+      "goal": "Stay alive in the opening stage: move along the ground, blast nearby enemies with the X-Buster, and use walls and ladders to reach safer footing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3706,
+          "label": "X is airborne beside a pink lamp post above the broken highway."
+        }
+      ]
+    },
+    {
+      "id": "contra-iii",
+      "content": "roms/Contra III - The Alien Wars (USA).sfc.zst",
+      "recording": "recordings/contra-iii.rfr",
+      "goal": "Move and shoot at a visible target while staying on solid ground; collect any nearby weapon pod and avoid enemy bullets.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3060,
+          "label": "The player is jumping above the road with shots travelling to the right."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-ii",
+      "content": "roms/Street Fighter II (USA).sfc.zst",
+      "recording": "recordings/street-fighter-ii.rfr",
+      "goal": "Approach the opponent and land attacks to reduce their life.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2196,
+          "label": "The fighters have switched sides on the dock and the life bars have fallen."
+        }
+      ]
+    },
+    {
+      "id": "super-castlevania-iv",
+      "content": "roms/Super Castlevania IV (USA).sfc.zst",
+      "recording": "recordings/super-castlevania-iv.rfr",
+      "goal": "Walk into the castle grounds and attack enemies or candles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Simon is whipping to the right at the edge of the first pit."
+        }
+      ]
+    },
+    {
+      "id": "teenage-mutant-ninja-turtles-iv-turtles-in-time",
+      "content": "roms/Teenage Mutant Ninja Turtles IV - Turtles in Time (USA).sfc.zst",
+      "recording": "recordings/teenage-mutant-ninja-turtles-iv-turtles-in-time.rfr",
+      "goal": "Stay alive by keeping space from nearby Foot Soldiers: walk around them, jump away, and attack only from a safe gap while pizzas are visible to heal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3706,
+          "label": "The turtle has entered a group of Foot soldiers beside the orange construction cones."
+        }
+      ]
+    },
+    {
+      "id": "aladdin",
+      "content": "roms/Aladdin (USA).sfc.zst",
+      "recording": "recordings/aladdin.rfr",
+      "goal": "Stay alive in the opening area by moving and jumping over hazards and picking up visible gems or items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "Aladdin has advanced through the market to the guard beside the purple stall."
+        }
+      ]
+    },
+    {
+      "id": "f-zero",
+      "content": "roms/F-Zero (USA).sfc.zst",
+      "recording": "recordings/f-zero.rfr",
+      "goal": "Stay on the track and keep moving: steer, keep throttle held, and avoid walls and rivals so energy remains visible.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "The racer has hit the track edge and an explosion covers the edge markers."
+        }
+      ]
+    },
+    {
+      "id": "aero-fighters",
+      "content": "roms/Aero Fighters (USA).sfc.zst",
+      "recording": "recordings/aero-fighters.rfr",
+      "goal": "Keep the plane clear of shots while shooting enemies; collect P/F power-ups and B bombs to survive longer.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "The fighter is firing upward over the water, with the 1P score at 200."
+        }
+      ]
+    },
+    {
+      "id": "final-fight",
+      "content": "roms/Final Fight (USA).sfc.zst",
+      "recording": "recordings/final-fight.rfr",
+      "goal": "Move through the street and hit approaching enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Cody is fighting beside the green dumpsters on the sidewalk."
+        }
+      ]
+    },
+    {
+      "id": "batman-returns",
+      "content": "roms/Batman Returns (USA).sfc.zst",
+      "recording": "recordings/batman-returns.rfr",
+      "goal": "Survive on the Gotham streets and use ordinary attacks or jumps against nearby thugs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 476,
+          "label": "Batman has attacked a thug at the right edge of the snowy street."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim (USA).sfc.zst",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Stay alive in the opening stage by moving away from hazards, jumping gaps, and whipping or blasting a nearby enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "Jim has descended to the cow below the suspended refrigerator."
+        }
+      ]
+    },
+    {
+      "id": "ninjawarriors",
+      "content": "roms/Ninjawarriors (USA).sfc.zst",
+      "recording": "recordings/ninjawarriors.rfr",
+      "goal": "Strike enemies in the first stage and keep advancing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2196,
+          "label": "The red ninja has sent a green soldier flying in front of the shelter."
+        }
+      ]
+    },
+    {
+      "id": "super-r-type",
+      "content": "roms/Super R-Type (USA).sfc.zst",
+      "recording": "recordings/super-r-type.rfr",
+      "goal": "Steer around hazards and shoot incoming enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2196,
+          "label": "The ship fires across a formation of red enemies above the green planet."
+        }
+      ]
+    },
+    {
+      "id": "bust-a-move",
+      "content": "roms/Bust-A-Move (USA).sfc.zst",
+      "recording": "recordings/bust-a-move.rfr",
+      "goal": "Keep the launcher clear: aim and fire bubbles so groups of three or more same-colored bubbles pop, and avoid letting bubbles stack down to the bottom of the well.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3060,
+          "label": "A large gap has opened in the middle of the hanging bubbles above the launcher."
+        }
+      ]
+    },
+    {
+      "id": "castlevania-dracula-x",
+      "content": "roms/Castlevania - Dracula X (USA).sfc.zst",
+      "recording": "recordings/castlevania-dracula-x.rfr",
+      "goal": "Cross the burning village while whipping enemies and jumping obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Richter jumps near the stairs after leaving the burning street."
+        }
+      ]
+    },
+    {
+      "id": "wild-guns",
+      "content": "roms/Wild Guns (USA).sfc.zst",
+      "recording": "recordings/wild-guns.rfr",
+      "goal": "Shoot targets around the saloon and keep moving.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2988,
+          "label": "The gunfighter is shooting in the street outside the saloon."
+        }
+      ]
+    },
+    {
+      "id": "super-double-dragon",
+      "content": "roms/Super Double Dragon (USA).sfc.zst",
+      "recording": "recordings/super-double-dragon.rfr",
+      "goal": "Walk around the first street area and keep Billy alive; watch your energy gauge and deal with the nearest thug.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3706,
+          "label": "The player has knocked an opponent down on the right side of the street."
+        }
+      ]
+    },
+    {
+      "id": "super-turrican",
+      "content": "roms/Super Turrican (USA).sfc.zst",
+      "recording": "recordings/super-turrican.rfr",
+      "goal": "Stay alive and interact: face left or right, shoot enemies ahead, jump gaps, and grab glowing pickups to refill energy or raise your weapon level.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2822,
+          "label": "The player has advanced into the cave to the base of a stone ledge."
+        }
+      ]
+    },
+    {
+      "id": "lion-king-the",
+      "content": "roms/Lion King, The (USA).sfc.zst",
+      "recording": "recordings/lion-king-the.rfr",
+      "goal": "In the first level, keep young Simba alive by staying off the cliff edge, avoiding hazards, and using the roar and pounce near enemies and ledges.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "Simba has climbed onto the rocky ledge on the right above the grass."
+        }
+      ]
+    },
+    {
+      "id": "run-saber",
+      "content": "roms/Run Saber (USA).sfc.zst",
+      "recording": "recordings/run-saber.rfr",
+      "goal": "Stay alive while advancing rightward and attack nearby enemies. Hop onto or down through scaffolds with b!, and drop through branches with down+b!.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3604,
+          "label": "The player has jumped above two enemies with a helicopter overhead."
+        }
+      ]
+    },
+    {
+      "id": "final-fight-2",
+      "content": "roms/Final Fight 2 (USA).sfc.zst",
+      "recording": "recordings/final-fight-2.rfr",
+      "goal": "Advance down the street past the first wave of opponents. Choose a character with start! and reach enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 7650,
+          "label": "Haggar has sent both enemies flying to the right beside the barrels."
+        }
+      ]
+    },
+    {
+      "id": "sparkster",
+      "content": "roms/Sparkster (USA).sfc.zst",
+      "recording": "recordings/sparkster.rfr",
+      "goal": "Leave the start area alive by walking right and attacking nearby enemies with sword shots, collecting scattered jewels and food.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2822,
+          "label": "Sparkster is airborne in front of the giant mechanical enemy."
+        }
+      ]
+    },
+    {
+      "id": "arkanoid-doh-it-again",
+      "content": "roms/Arkanoid - Doh It Again (USA).sfc.zst",
+      "recording": "recordings/arkanoid-doh-it-again.rfr",
+      "goal": "Keep the Vaus paddle under the ball and return it into the blocks; press a! to release the ball or fire active lasers.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "The paddle has moved to the right side below the first wall of bricks."
+        }
+      ]
+    },
+    {
+      "id": "ms-pac-man",
+      "content": "roms/Ms. Pac-Man (USA).sfc.zst",
+      "recording": "recordings/ms-pac-man.rfr",
+      "goal": "Steer Ms. Pac-Man around the opening maze and eat nearby dots while staying clear of the ghosts and their paths.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "Ms. Pac-Man has eaten pellets and reached the far right of the maze."
+        }
+      ]
+    },
+    {
+      "id": "pocky-rocky",
+      "content": "roms/Pocky & Rocky (USA).sfc.zst",
+      "recording": "recordings/pocky-rocky.rfr",
+      "goal": "Stay alive on the first stage by moving around and shooting nearby enemies; dash or deflect attacks when they close in.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "The player has walked from the middle to the far right of the shrine courtyard."
+        }
+      ]
+    },
+    {
+      "id": "cool-spot",
+      "content": "roms/Cool Spot (USA).sfc.zst",
+      "recording": "recordings/cool-spot.rfr",
+      "goal": "Move onto nearby safe ground, jump over hazards, and shoot nearby enemies or cages to stay alive and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "Spot has crossed the gap and landed above the crab on the sand."
+        }
+      ]
+    },
+    {
+      "id": "super-adventure-island",
+      "content": "roms/Super Adventure Island (USA).sfc.zst",
+      "recording": "recordings/super-adventure-island.rfr",
+      "goal": "Grab the axe ahead, then safely avoid the first enemies and pits while staying alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "Higgins is past the shell enemy on the tropical path."
+        }
+      ]
+    },
+    {
+      "id": "tetris-2",
+      "content": "roms/Tetris 2 (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/tetris-2.rfr",
+      "goal": "Keep the falling blocks from reaching the top: move and rotate them so at least three same-colored blocks form a row or column and clear, keeping space open.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "Several colored pieces have accumulated on the left of the well."
+        }
+      ]
+    },
+    {
+      "id": "alien-3",
+      "content": "roms/Alien 3 (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/alien-3.rfr",
+      "goal": "Stay alive in the nearby starting corridor: walk, crouch or jump to avoid hazards, and use up at doors or ladders so you can interact and reach nearby items safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "Ripley has crossed the walkway to the shaft on the right of the computer terminal."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-ii-turbo",
+      "content": "roms/Street Fighter II Turbo (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/street-fighter-ii-turbo.rfr",
+      "goal": "Stay on your feet in the nearby arena and trade kicks or punches with the opponent to build distance and confirm you control the fighter, without aiming to win the match.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "One fighter is airborne above the fence on the left of the arena."
+        }
+      ]
+    },
+    {
+      "id": "super-star-wars",
+      "content": "roms/Super Star Wars (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/super-star-wars.rfr",
+      "goal": "Traverse the desert, jumping and firing at enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6396,
+          "label": "Luke fires across the sand at a creature on the right."
+        }
+      ]
+    },
+    {
+      "id": "battletoads-in-battlemaniacs",
+      "content": "roms/Battletoads in Battlemaniacs (USA).sfc.zst",
+      "recording": "recordings/battletoads-in-battlemaniacs.rfr",
+      "goal": "Advance into the first group of enemies and fight.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4290,
+          "label": "One combatant is knocked into the air on the right of the red cavern."
+        }
+      ]
+    },
+    {
+      "id": "super-buster-bros",
+      "content": "roms/Super Buster Bros. (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/super-buster-bros.rfr",
+      "goal": "Move under and burst bouncing bubbles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4896,
+          "label": "The player has split the bubbles above the ground in front of the castle."
+        }
+      ]
+    },
+    {
+      "id": "pitfall-the-mayan-adventure",
+      "content": "roms/Pitfall - The Mayan Adventure (USA).sfc.zst",
+      "recording": "recordings/pitfall-the-mayan-adventure.rfr",
+      "goal": "Jump over the jungle pit and continue through the trees.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5184,
+          "label": "Harry has jumped across the pit toward a thick tree trunk."
+        }
+      ]
+    },
+    {
+      "id": "ninja-gaiden-trilogy",
+      "content": "roms/Ninja Gaiden Trilogy (USA).sfc.zst",
+      "recording": "recordings/ninja-gaiden-trilogy.rfr",
+      "goal": "Move, jump, crouch and slash safely at the level start; stay alive while interacting with nearby enemies and obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "Ryu is in midair beside the shuttered doorway between brick buildings."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim-2",
+      "content": "roms/Earthworm Jim 2 (USA).sfc.zst",
+      "recording": "recordings/earthworm-jim-2.rfr",
+      "goal": "In the opening stage, keep moving on the visible ground while firing or head-whipping nearby enemies to avoid the hit that drains Jim's suit power.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "Jim has jumped toward the right branch under the crooked tree."
+        }
+      ]
+    },
+    {
+      "id": "teenage-mutant-ninja-turtles-tournament-fighters",
+      "content": "roms/Teenage Mutant Ninja Turtles - Tournament Fighters (USA).sfc.zst",
+      "recording": "recordings/teenage-mutant-ninja-turtles-tournament-fighters.rfr",
+      "goal": "Stay onscreen and keep the match going: move away from the opponent, block incoming attacks, and strike back with punches or kicks to interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3604,
+          "label": "The turtle has jumped at the left edge of the arena as the opponent approaches."
+        }
+      ]
+    },
+    {
+      "id": "bubsy-in-claws-encounters-of-the-furred-kind",
+      "content": "roms/Bubsy in - Claws Encounters of the Furred Kind (USA).sfc.zst",
+      "recording": "recordings/bubsy-in-claws-encounters-of-the-furred-kind.rfr",
+      "goal": "Run right to collect yarn balls and pounce onto nearby Woolies to bounce safely along the opening stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2822,
+          "label": "Bubsy meets the first orange enemy on the grassy hillside."
+        }
+      ]
+    },
+    {
+      "id": "thunder-spirits",
+      "content": "roms/Thunder Spirits (USA).sfc.zst",
+      "recording": "recordings/thunder-spirits.rfr",
+      "goal": "Stay alive in the opening stage: steer your fighter around visible shots and terrain while firing at oncoming enemies, then collect a weapon pod by flying over it.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "The ship is flying through the forest as a string of explosions rises above it."
+        }
+      ]
+    },
+    {
+      "id": "super-ghouls-n-ghosts",
+      "content": "roms/Super Ghouls 'N Ghosts (USA).sfc.zst",
+      "recording": "recordings/super-ghouls-n-ghosts.rfr",
+      "goal": "Advance through the graveyard, hitting enemies and opening chests.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3003,
+          "label": "Arthur has reached the slope beside a bare tree and an emerging zombie."
+        }
+      ]
+    },
+    {
+      "id": "mortal-kombat",
+      "content": "roms/Mortal Kombat (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/mortal-kombat.rfr",
+      "goal": "Stay alive and stay in punching range: use one direction to move, the other to retreat or block, and y to attack the nearby opponent.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2822,
+          "label": "Cage is standing in the courtyard as Kano falls toward the right edge of the screen."
+        }
+      ]
+    },
+    {
+      "id": "knights-of-the-round",
+      "content": "roms/Knights of the Round (USA).sfc.zst",
+      "recording": "recordings/knights-of-the-round.rfr",
+      "goal": "Hit the first enemies and advance on foot.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3472,
+          "label": "The knight swings at two enemies in front of the village buildings."
+        }
+      ]
+    },
+    {
+      "id": "zombies-ate-my-neighbors",
+      "content": "roms/Zombies Ate My Neighbors (USA).sfc.zst",
+      "recording": "recordings/zombies-ate-my-neighbors.rfr",
+      "goal": "Move through the yard to find neighbors and evade zombies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4968,
+          "label": "The player has moved out of the hedges into the yard beside a dog and a trampoline."
+        }
+      ]
+    },
+    {
+      "id": "mighty-morphin-power-rangers",
+      "content": "roms/Mighty Morphin Power Rangers (USA).sfc.zst",
+      "recording": "recordings/mighty-morphin-power-rangers.rfr",
+      "goal": "Walk along the first stage and punch nearby Putties; dodge or jump away from their attacks to keep your Ranger alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3706,
+          "label": "The ranger is fighting a grey enemy beside a red car and a broken shop window."
+        }
+      ]
+    },
+    {
+      "id": "aero-the-acro-bat",
+      "content": "roms/Aero the Acro-Bat (USA).sfc.zst",
+      "recording": "recordings/aero-the-acro-bat.rfr",
+      "goal": "Walk or hop around the first act; collect a nearby star or ring and stay on the platform without touching enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3706,
+          "label": "Aero has reached the ladder next to the tall purple column."
+        }
+      ]
+    },
+    {
+      "id": "sonic-blast-man",
+      "content": "roms/Sonic Blast Man (USA).sfc.zst",
+      "recording": "recordings/sonic-blast-man.rfr",
+      "goal": "Stay alive and interact with nearby visible enemies or items: move into the street, punch or jump-kick threats, then move onto a visible item and press down plus punch to pick it up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "The hero has moved to the crates on the right, facing two attackers."
+        }
+      ]
+    },
+    {
+      "id": "clay-fighter",
+      "content": "roms/Clay Fighter (USA).sfc.zst",
+      "recording": "recordings/clay-fighter.rfr",
+      "goal": "Land hits and reduce the other fighter's health.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3666,
+          "label": "The purple fighter is airborne facing the snowman on the right."
+        }
+      ]
+    },
+    {
+      "id": "goof-troop",
+      "content": "roms/Goof Troop (USA).sfc.zst",
+      "recording": "recordings/goof-troop.rfr",
+      "goal": "From the beach start, walk up to the nearby islander to talk, and pick up the fruit and hook gun nearby; use the barrel by the river to knock out enemies while keeping a red diamond for a spare chance.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "The player has moved from the surf to the right side of the sandy beach."
+        }
+      ]
+    },
+    {
+      "id": "addams-family-the",
+      "content": "roms/Addams Family, The (USA).sfc.zst",
+      "recording": "recordings/addams-family-the.rfr",
+      "goal": "Explore the mansion foyer: walk to explore, jump gaps and hazards, and visit nearby doors to find family members and items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2414,
+          "label": "Gomez has jumped up the facade to the windows above the entrance."
+        }
+      ]
+    },
+    {
+      "id": "super-turrican-2",
+      "content": "roms/Super Turrican 2 (USA).sfc.zst",
+      "recording": "recordings/super-turrican-2.rfr",
+      "goal": "Stay alive in the opening area: move with left/right, jump or duck to avoid hazards, and shoot nearby capsules and enemies to clear a path and collect power-ups.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3060,
+          "label": "The player is firing across a sand dune with ruined towers in the distance."
+        }
+      ]
+    },
+    {
+      "id": "mario-all-stars-world",
+      "content": "roms/Super Mario All-Stars + Super Mario World (USA).sfc.zst",
+      "recording": "recordings/mario-all-stars-world.rfr",
+      "goal": "Move through a platform stage, jump over enemies and collect coins.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1664,
+          "label": "Mario jumps toward the second pipe with two Goombas on the other side."
+        }
+      ]
+    },
+    {
+      "id": "yoshis-island",
+      "content": "roms/Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/yoshis-island.rfr",
+      "goal": "Move right past the first enemy in the tutorial area and reach the goal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5225,
+          "label": "Yoshi has lost Baby Mario on the bridge with the rescue countdown visible."
+        }
+      ]
+    },
+    {
+      "id": "donkey-kong-country",
+      "content": "roms/Donkey Kong Country (USA) (Rev 2).sfc.zst",
+      "recording": "recordings/donkey-kong-country.rfr",
+      "goal": "In Jungle Hijinxs, use left/right to walk along the visible ground, jump the small gap or first enemy with b!, and roll with y! only when a clear path is visible; collect nearby bananas to keep moving safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2162,
+          "label": "A bright impact star appears as Donkey Kong meets the first ground enemy in the jungle."
+        }
+      ]
+    },
+    {
+      "id": "donkey-kong-country-2",
+      "content": "roms/Donkey Kong Country 2 - Diddy's Kong Quest (USA) (En,Fr) (Rev 1).sfc.zst",
+      "recording": "recordings/donkey-kong-country-2.rfr",
+      "goal": "Cross the barrels on deck, jump past enemies and collect bananas.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3627,
+          "label": "Diddy has jumped above the barrels and rigging on the ship deck."
+        }
+      ]
+    },
+    {
+      "id": "mega-man-x2",
+      "content": "roms/Mega Man X2 (USA).sfc.zst",
+      "recording": "recordings/mega-man-x2.rfr",
+      "goal": "Fight enemies and move through the opening factory.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5301,
+          "label": "X has advanced past the red crates and is firing a green shot toward the right."
+        }
+      ]
+    },
+    {
+      "id": "link-to-the-past",
+      "content": "roms/Legend of Zelda, The - A Link to the Past (USA).sfc.zst",
+      "recording": "recordings/link-to-the-past.rfr",
+      "goal": "Leave bed, walk across the house, and go outside in the rain.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4982,
+          "label": "Link has left home and followed the rainy path toward the water and two guards."
+        }
+      ]
+    },
+    {
+      "id": "super-metroid",
+      "content": "roms/Super Metroid (Japan, USA) (En,Ja).sfc.zst",
+      "recording": "recordings/super-metroid.rfr",
+      "goal": "Explore the Ceres corridors after the opening story.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 10560,
+          "label": "Samus has crossed from the left side of the blue shaft to the right ledge below the elevator."
+        }
+      ]
+    },
+    {
+      "id": "star-fox",
+      "content": "roms/Star Fox (USA) (Rev 2).sfc.zst",
+      "recording": "recordings/star-fox.rfr",
+      "goal": "Fly over the surface of Corneria, shoot and steer past obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4800,
+          "label": "The fighter is high above the ground in Corneria with a red target below and shots in flight."
+        }
+      ]
+    },
+    {
+      "id": "stunt-race-fx",
+      "content": "roms/Stunt Race FX (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/stunt-race-fx.rfr",
+      "goal": "Drive from the starting grid and follow the road around the first bend.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2790,
+          "label": "The truck has tipped onto its side off the road after leaving the starting grid."
+        }
+      ]
+    },
+    {
+      "id": "doom",
+      "content": "roms/Doom (USA).sfc.zst",
+      "recording": "recordings/doom.rfr",
+      "goal": "Stay alive in the opening area: turn to face a nearby enemy, shoot with y!, open the nearby door with a!, and grab any visible items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1771,
+          "label": "The player has turned from the inside wall to face the outdoor courtyard with two armor points."
+        }
+      ]
+    },
+    {
+      "id": "pilotwings",
+      "content": "roms/Pilotwings (USA).sfc.zst",
+      "recording": "recordings/pilotwings.rfr",
+      "goal": "Stay inside the course boundary, keep your craft under control, and steer toward the visible targets to practice and score.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2691,
+          "label": "The red biplane has climbed above the terrain and the REDUCE HEIGHT warning is visible."
+        }
+      ]
+    },
+    {
+      "id": "kirby-super-star",
+      "content": "roms/Kirby Super Star (USA).sfc.zst",
+      "recording": "recordings/kirby-super-star.rfr",
+      "goal": "Advance through Green Greens on foot, jump and inhale a foe.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3885,
+          "label": "Kirby has reached the grassy steps beside the large tree with a doorway."
+        }
+      ]
+    },
+    {
+      "id": "kirbys-dream-land-3",
+      "content": "roms/Kirby's Dream Land 3 (USA).sfc.zst",
+      "recording": "recordings/kirbys-dream-land-3.rfr",
+      "goal": "Walk right along the first stage's grass, inhale a nearby Waddle Dee or star block with y!, then visit the door at the path's end to leave the room alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2530,
+          "label": "Kirby has advanced to three blocks between pink pillars with an enemy above."
+        }
+      ]
+    },
+    {
+      "id": "super-mario-rpg",
+      "content": "roms/Super Mario RPG - Legend of the Seven Stars (USA).sfc.zst",
+      "recording": "recordings/super-mario-rpg.rfr",
+      "goal": "Walk through the castle and fight an enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 8176,
+          "label": "Mario is fighting two opponents on the purple carpet in the castle with 18 HP."
+        }
+      ]
+    },
+    {
+      "id": "dragon-ball-z-hyper-dimension",
+      "content": "roms/Dragon Ball Z - Hyper Dimension (Japan).sfc.zst",
+      "recording": "recordings/dragon-ball-z-hyper-dimension.rfr",
+      "goal": "Stay alive against the opponent: move, block by holding away, and use punches, kicks, or ki blasts at a safe distance.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "A bright burst covers the two fighters as Piccolo and Frieza collide."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-alpha-2",
+      "content": "roms/Street Fighter Alpha 2 (USA).sfc.zst",
+      "recording": "recordings/street-fighter-alpha-2.rfr",
+      "goal": "Trade blows and take health off an opponent in an arcade fight.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3960,
+          "label": "Ryu faces an airborne Zangief at the right edge of the stage."
+        }
+      ]
+    },
+    {
+      "id": "killer-instinct",
+      "content": "roms/Killer Instinct (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/killer-instinct.rfr",
+      "goal": "Survive the round by blocking and moving away from your opponent; land a quick punch or kick to show control without trying to win.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "Orchid has closed in on Jago at the left edge of the rooftop."
+        }
+      ]
+    },
+    {
+      "id": "super-punch-out",
+      "content": "roms/Super Punch-Out!! (USA).sfc.zst",
+      "recording": "recordings/super-punch-out.rfr",
+      "goal": "Hit Gabby Jay or dodge his punches during the first bout.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4368,
+          "label": "The boxer is fighting Gabby Jay near the middle of the ring."
+        }
+      ]
+    },
+    {
+      "id": "chrono-trigger",
+      "content": "roms/Chrono Trigger (USA).sfc.zst",
+      "recording": "recordings/chrono-trigger.rfr",
+      "goal": "Get out of bed, walk downstairs and explore the house.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 7280,
+          "label": "Crono has left the bedroom, walked downstairs and reached the lower edge of the living room."
+        }
+      ]
+    },
+    {
+      "id": "final-fantasy-iii",
+      "content": "roms/Final Fantasy III (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/final-fantasy-iii.rfr",
+      "goal": "Walk north through Narshe and attack enemies in the first battle.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 15360,
+          "label": "The party has advanced onto a snowy bridge in Narshe after battling the guards."
+        }
+      ]
+    },
+    {
+      "id": "earthbound",
+      "content": "roms/EarthBound (USA).sfc.zst",
+      "recording": "recordings/earthbound.rfr",
+      "goal": "Leave the bedroom in pajamas and walk downstairs or explore Onett.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 14100,
+          "label": "Ness has left his house and walked along the path through the trees at night."
+        }
+      ]
+    },
+    {
+      "id": "secret-of-mana",
+      "content": "roms/Secret of Mana (USA).sfc.zst",
+      "recording": "recordings/secret-of-mana.rfr",
+      "goal": "Explore the river path after falling from the bridge.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 8176,
+          "label": "The boy has moved through the water toward the right bank after falling from the bridge."
+        }
+      ]
+    },
+    {
+      "id": "shiren",
+      "content": "roms/Fushigi no Dungeon 2 - Fuurai no Shiren (Japan) (Rev 1) (NP).sfc.zst",
+      "recording": "recordings/shiren.rfr",
+      "goal": "Walk away from the bridge across the starting area, explore or speak with a villager.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1260,
+          "label": "Shiren has walked up from the clearing onto the wooden bridge."
+        }
+      ]
+    },
+    {
+      "id": "dungeon-master",
+      "content": "roms/Dungeon Master (USA).sfc.zst",
+      "recording": "recordings/dungeon-master.rfr",
+      "goal": "Move the party one step and face a nearby wall or item, then use the hand to pick up a visible object or open a nearby door so you can keep exploring.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2162,
+          "label": "The player has moved along the brick passage to face a solid wall in the dungeon."
+        }
+      ]
+    },
+    {
+      "id": "illusion-of-gaia",
+      "content": "roms/Illusion of Gaia (USA).sfc.zst",
+      "recording": "recordings/illusion-of-gaia.rfr",
+      "goal": "Walk out of class and explore the town.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5226,
+          "label": "Will has crossed the classroom doorway into the stone hallway beside the windows."
+        }
+      ]
+    },
+    {
+      "id": "harvest-moon",
+      "content": "roms/Harvest Moon (USA).sfc.zst",
+      "recording": "recordings/harvest-moon.rfr",
+      "goal": "Walk around the farm after the opening story.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 10440,
+          "label": "The farmer has crossed the field and walked between the buildings near the well."
+        }
+      ]
+    },
+    {
+      "id": "on-the-ball",
+      "content": "roms/On the Ball (USA).sfc.zst",
+      "recording": "recordings/on-the-ball.rfr",
+      "goal": "Keep the ball alive on the nearby course: rotate the maze so the rolling ball stays on the track, shake or jump it over gaps, and aim toward the glowing goal to earn more time.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2461,
+          "label": "The maze has rotated until the blue ball is touching the slanted wooden wall beside the yellow arrows."
+        }
+      ]
+    },
+    {
+      "id": "lemmings",
+      "content": "roms/Lemmings (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/lemmings.rfr",
+      "goal": "Keep your lemmings alive while you interact: move the cursor onto a lemming and press a! to assign the selected skill.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2162,
+          "label": "The view has scrolled from the hatch to the group of lemmings near a vertical dirt wall."
+        }
+      ]
+    },
+    {
+      "id": "lost-vikings",
+      "content": "roms/Lost Vikings, The (USA).sfc.zst",
+      "recording": "recordings/lost-vikings.rfr",
+      "goal": "Move your active Viking into the visible nearby area, then stay safe by testing a switch, enemy, or obstacle you can reach.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "Erik has walked right to the foot of the ladder in the spaceship."
+        }
+      ]
+    },
+    {
+      "id": "super-pinball",
+      "content": "roms/Super Pinball - Behind the Mask (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/super-pinball.rfr",
+      "goal": "Score points on the pinball table.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5148,
+          "label": "The score display above the table has climbed past 315,000 on the second ball."
+        }
+      ]
+    },
+    {
+      "id": "tetris-attack",
+      "content": "roms/Tetris Attack (USA) (En,Ja).sfc.zst",
+      "recording": "recordings/tetris-attack.rfr",
+      "goal": "Swap panels and clear at least one row of three.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3136,
+          "label": "The cursor has moved into the lower part of the rising stack of colored panels."
+        }
+      ]
+    },
+    {
+      "id": "cybernator",
+      "content": "roms/Cybernator (USA).sfc.zst",
+      "recording": "recordings/cybernator.rfr",
+      "goal": "Advance through the hangar shooting enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4551,
+          "label": "The mech is exchanging fire with an enemy to the right on a metal platform."
+        }
+      ]
+    },
+    {
+      "id": "micro-machines",
+      "content": "roms/Micro Machines (USA).sfc.zst",
+      "recording": "recordings/micro-machines.rfr",
+      "goal": "Race the boat around the buoys.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3649,
+          "label": "The orange boat has steered out of the foam toward the crossing marked with a yellow arrow."
+        }
+      ]
+    },
+    {
+      "id": "nba-jam",
+      "content": "roms/NBA Jam (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/nba-jam.rfr",
+      "goal": "Reach the basketball court and run toward the basket.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4320,
+          "label": "After tipoff the players have moved toward the basket on the left side of the court."
+        }
+      ]
+    },
+    {
+      "id": "nhl-94",
+      "content": "roms/NHL '94 (USA).sfc.zst",
+      "recording": "recordings/nhl-94.rfr",
+      "goal": "Skate across the ice after puck drop.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4042,
+          "label": "The skaters have moved from center ice into the right faceoff circle near the goal."
+        }
+      ]
+    },
+    {
+      "id": "super-smash-tv",
+      "content": "roms/Super Smash T.V. (USA).sfc.zst",
+      "recording": "recordings/super-smash-tv.rfr",
+      "goal": "Shoot enemies on the game show floor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4387,
+          "label": "The player is at the left wall of the arena firing at the advancing enemies."
+        }
+      ]
+    },
+    {
+      "id": "ken-griffey-jr",
+      "content": "roms/Ken Griffey Jr. Presents Major League Baseball (USA) (Rev 1).sfc.zst",
+      "recording": "recordings/ken-griffey-jr.rfr",
+      "goal": "At bat, move in the box and swing at a pitch; on the mound, throw a pitch and field the resulting ball to keep the play alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2047,
+          "label": "The camera has followed the ball into left field with the infield diamond on the right."
+        }
+      ]
+    },
+    {
+      "id": "super-tennis",
+      "content": "roms/Super Tennis (USA).sfc.zst",
+      "recording": "recordings/super-tennis.rfr",
+      "goal": "Stay on the court by moving your player toward the bouncing ball, then hit it back with a shot so the rally continues.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2461,
+          "label": "The near player has moved left along the baseline with the ball back on the far side."
+        }
+      ]
+    },
+    {
+      "id": "international-superstar-soccer",
+      "content": "roms/International Superstar Soccer (USA).sfc.zst",
+      "recording": "recordings/international-superstar-soccer.rfr",
+      "goal": "Kick the ball and move toward the opponent goal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3060,
+          "label": "The ball is in the air in front of the left goal after kickoff."
+        }
+      ]
+    },
+    {
+      "id": "super-puyo-puyo-tsuu",
+      "content": "roms/Super Puyo Puyo Tsuu Remix (Japan).sfc.zst",
+      "recording": "recordings/super-puyo-puyo-tsuu.rfr",
+      "goal": "Stack several pairs of blobs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5148,
+          "label": "Several rows of colored blobs have accumulated in both wells."
+        }
+      ]
+    },
+    {
+      "id": "rock-n-roll-racing",
+      "content": "roms/Rock N' Roll Racing (USA).sfc.zst",
+      "recording": "recordings/rock-n-roll-racing.rfr",
+      "goal": "Get on the track and keep your car alive: hold down the gas, steer along the road, and fire a weapon or drop a mine at nearby rivals.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "The cars have left the starting grid and entered a bend between industrial structures."
+        }
+      ]
+    },
+    {
+      "id": "uniracers",
+      "content": "roms/Uniracers (USA).sfc.zst",
+      "recording": "recordings/uniracers.rfr",
+      "goal": "Stay on the track by moving with left/right, jump with b!, and keep the unicycle rolling to interact with the course.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2047,
+          "label": "The unicycle races to the right as MORE SPEED appears above the track."
+        }
+      ]
+    },
+    {
+      "id": "axelay",
+      "content": "roms/Axelay (USA).sfc.zst",
+      "recording": "recordings/axelay.rfr",
+      "goal": "Fly through the first section and shoot at enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1392,
+          "label": "The ship fires a stream of shots at flying enemies over the ocean."
+        }
+      ]
+    },
+    {
+      "id": "gokujou-parodius",
+      "content": "roms/Gokujou Parodius (Japan).sfc.zst",
+      "recording": "recordings/gokujou-parodius.rfr",
+      "goal": "Steer and shoot enemies in the first stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1419,
+          "label": "The player is flying right across the starfield with shots ahead."
+        }
+      ]
+    },
+    {
+      "id": "space-megaforce",
+      "content": "roms/Space Megaforce (USA).sfc.zst",
+      "recording": "recordings/space-megaforce.rfr",
+      "goal": "Maneuver the ship and shoot in the opening stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4905,
+          "label": "The ship is shooting up the river between green banks."
+        }
+      ]
+    },
+    {
+      "id": "sunset-riders",
+      "content": "roms/Sunset Riders (USA).sfc.zst",
+      "recording": "recordings/sunset-riders.rfr",
+      "goal": "Run and shoot past the saloon in the first stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1988,
+          "label": "The cowboy has moved past the staircase and is taking cover behind the stacked crates."
+        }
+      ]
+    },
+    {
+      "id": "mystical-ninja",
+      "content": "roms/Legend of the Mystical Ninja, The (USA).sfc.zst",
+      "recording": "recordings/mystical-ninja.rfr",
+      "goal": "Right after starting, walk around town and attack a nearby enemy to earn coins, or enter a building and buy food to recover health.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "The player has crossed town to the top of a wooden ladder leading over the water."
+        }
+      ]
+    },
+    {
+      "id": "out-of-this-world",
+      "content": "roms/Out of This World (USA).sfc.zst",
+      "recording": "recordings/out-of-this-world.rfr",
+      "goal": "Swim out of the pool and run across land.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3792,
+          "label": "After swimming out of the pool the player has run right to the next screen with two stone pillars."
+        }
+      ]
+    },
+    {
+      "id": "demons-crest",
+      "content": "roms/Demon's Crest (USA).sfc.zst",
+      "recording": "recordings/demons-crest.rfr",
+      "goal": "From the opening area, move across the ground and fire at the nearby enemies while staying clear of them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "The gargoyle is airborne to the right of the dragon in the opening arena."
+        }
+      ]
+    }
+  ]
+}

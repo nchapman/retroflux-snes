@@ -23,7 +23,7 @@ retroflux run --core ./retroflux_snes_libretro.dylib game.sfc
 ```
 
 Use plain LoROM or HiROM cartridges and up to two standard controllers.
-Version 0.3.0 also includes [experimental cartridge support](ROADMAP.md#compatibility-gaps-outside-ntsc-acceptance)
+Version 0.3.0 also includes [experimental cartridge support](ROADMAP.md#cartridge-compatibility-gaps)
 for SA-1, C4, DSP-1, DSP-2, DSP-4, OBC1, S-DD1, S-RTC, SETA, SPC7110 and Super FX. DSP-1 math is approximate.
 Its diagnostic ROM dump stops with an error; no chip firmware is bundled.
 PAL, multitaps and special controllers remain outside the supported scope.
@@ -86,9 +86,10 @@ for coverage, audits and benchmarks.
 
 ## Trusted local verification
 
-Public checks don't establish gameplay compatibility. The [NTSC suite](suites/gameplay/README.md)
-compares video, audio and timing with Snes9x on short routes through 50 games,
-not full playthroughs. See the [roadmap](ROADMAP.md) for recorded results.
+Public checks don't establish gameplay compatibility. `mise run verify` compares video,
+audio and timing with Snes9x on 150 gameplay routes: 50 `ntsc` and 100
+[shared-snes](suites/gameplay/README.md#shared-gameplay). The [earlier results](ROADMAP.md)
+cover only `ntsc`.
 
 With authorized private inputs, copy [retroflux.local.example.toml](retroflux.local.example.toml)
 to `retroflux.local.toml` and configure trusted paths. Loading a core executes
