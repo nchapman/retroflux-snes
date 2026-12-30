@@ -323,7 +323,8 @@ impl System {
         );
         #[cfg(not(any(feature = "trace", feature = "registers")))]
         let to_data_port = !reverse
-            && inc == 1
+            && !stream
+            && inc >= 0
             && decoder.is_none()
             && offsets
                 .iter()
@@ -334,9 +335,9 @@ impl System {
             if to_data_port {
                 let ports = offsets.iter().map(|&o| b_address + o);
                 let ports = ports.cycle().skip(index % offsets.len());
-                let moved = self.dma_burst(channel, count as usize - index, ports);
+                let moved = self.dma_burst(channel, inc, count as usize - index, ports);
                 if moved != 0 {
-                    address = address.wrapping_add(moved as u16);
+                    address = address.wrapping_add(moved as u16 * inc as u16);
                     index += moved;
                     continue;
                 }
@@ -391,6 +392,7 @@ impl System {
     fn dma_burst(
         &mut self,
         channel: usize,
+        inc: i32,
         remaining: usize,
         ports: impl Iterator<Item = u8>,
     ) -> usize {
@@ -404,26 +406,20 @@ impl System {
             (i64::from(self.clock.next_event) - i64::from(self.clock.cycles) - 1) / i64::from(SLOW);
         // Every board maps memory in units of at least 4 KiB.
         let page = 0x1000 - (a_bus as usize & 0xfff);
-        let n = remaining.min(BURST).min(page).min(room.max(0) as usize);
+        let n = remaining.min(BURST).min(room.max(0) as usize);
+        let n = if inc == 0 { n } else { n.min(page) };
         if n < 2 || self.dma.hdma_ran_in_dma != 0 {
             return 0;
         }
-        let source = match self.target(a_bus) {
-            Target::Wram(i) => self.wram.get(i..i + n),
-            Target::Sram(i) => {
-                let start = i & self.cart.sram_mask();
-                (start + n - 1 <= self.cart.sram_mask())
-                    .then(|| self.cart.sram().get(start..start + n))
-                    .flatten()
-            }
-            Target::Rom(i) if i + n <= self.cart.size() => self.cart.rom().get(i..i + n),
-            _ => None,
-        };
-        let Some(source) = source else {
-            return 0;
-        };
         let mut bytes = [0; BURST];
-        bytes[..n].copy_from_slice(source);
+        let read = if inc == 0 { 1 } else { n };
+        if !self.dma_source(a_bus, &mut bytes[..read]) {
+            return 0;
+        }
+        if inc == 0 {
+            let value = bytes[0];
+            bytes[..n].fill(value);
+        }
         let (v, height) = (self.clock.v, self.screen_height());
         self.in_wram_dma = uses_wram((a_bus >> 16) as u8, a_bus as u16);
         for (&value, port) in bytes[..n].iter().zip(ports) {
@@ -440,8 +436,42 @@ impl System {
         self.tick_unchecked(n as i32 * SLOW);
         let c = &mut self.dma.channels[channel];
         c.count = c.count.wrapping_sub(n as u16);
-        c.a_address = c.a_address.wrapping_add(n as u16);
+        c.a_address = c.a_address.wrapping_add(n as u16 * inc as u16);
         n
+    }
+
+    /// Read consecutive bytes from one block of memory. Returns false for
+    /// anything whose reads have effects or depend on the open bus.
+    #[cfg(not(any(feature = "trace", feature = "registers")))]
+    fn dma_source(&mut self, address: u32, out: &mut [u8]) -> bool {
+        let n = out.len();
+        let source = match self.target(address) {
+            Target::Wram(i) => self.wram.get(i..i + n),
+            Target::Sram(i) => {
+                let start = i & self.cart.sram_mask();
+                (start + n - 1 <= self.cart.sram_mask())
+                    .then(|| self.cart.sram().get(start..start + n))
+                    .flatten()
+            }
+            Target::Rom(i) if i + n <= self.cart.size() => self.cart.rom().get(i..i + n),
+            // The SA-1 doesn't run during a transfer.
+            Target::Sa1(_) if crate::system::sa1_memory(address) => {
+                let board = &mut self.sa1.as_mut().unwrap().board;
+                if !board.host_can_poll(address) {
+                    return false;
+                }
+                for (byte, address) in out.iter_mut().zip(address..) {
+                    *byte = board.read(address, false, &self.cart, 0);
+                }
+                return true;
+            }
+            _ => None,
+        };
+        let Some(source) = source else {
+            return false;
+        };
+        out.copy_from_slice(source);
+        true
     }
 
     fn dma_finish(&mut self) {
@@ -734,14 +764,22 @@ mod tests {
     /// many bytes move at a time.
     #[test]
     fn bursts_match_the_byte_loop() {
-        let run = |byte_loop, mode: u8, port: u8, source: u32, count: u16| {
+        let run = |byte_loop, sa1: bool, mode: u8, port: u8, source: u32, count: u16| {
             BYTE_LOOP.set(byte_loop);
             let mut rom: Vec<u8> = (0..0x1_0000u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
             rom[0x7fc0..0x7fe0].fill(0);
+            if sa1 {
+                rom[0x7fd5..0x7fd9].copy_from_slice(&[0x23, 0x35, 6, 5]);
+            }
             let mut sys = System::new(crate::cart::Cartridge::load(&rom).unwrap());
             sys.power_on();
             for (i, byte) in sys.wram.iter_mut().enumerate() {
                 *byte = (i * 5 + (i >> 8)) as u8;
+            }
+            if let Some(chip) = &mut sys.sa1 {
+                for (i, byte) in chip.board.iram.iter_mut().enumerate() {
+                    *byte = (i * 3) as u8;
+                }
             }
             sys.poke(0x80, 0x2100);
             sys.poke(if port == 0x18 { 0x80 } else { 0x84 }, 0x2115);
@@ -792,15 +830,34 @@ mod tests {
             (2, 0x22, 0x7e_2f81, 0x0200),
             (0, 0x80, 0x00_8f00, 0x2300),
             (0, 0x80, 0x00_1f00, 0x0200), // WRAM cannot fill itself
+            (9, 0x18, 0x7e_2fff, 0x3001), // fixed source
+            (8, 0x80, 0x00_8f03, 0x2300),
+            (8, 0x80, 0x00_1f00, 0x0200),
+            (8, 0x04, 0x00_2134, 0x0100), // fixed register
         ] {
             assert!(
-                run(false, mode, port, source, count) == run(true, mode, port, source, count),
+                run(false, false, mode, port, source, count)
+                    == run(true, false, mode, port, source, count),
                 "mode {mode} port {port:02x} source {source:06x}"
             );
         }
+        for (source, count) in [
+            (0x00_37c0, 0x0200), // I-RAM, across its 2 KiB block
+            (0x00_6f80, 0x0220), // BW-RAM window
+            (0x40_0ff0, 0x0100),
+            (0x00_22c0, 0x0100), // ports with read effects
+        ] {
+            for mode in [0, 8] {
+                assert!(
+                    run(false, true, mode, 0x04, source, count)
+                        == run(true, true, mode, 0x04, source, count),
+                    "SA-1 mode {mode} source {source:06x}"
+                );
+            }
+        }
         // Guard against comparing two empty transfers.
         assert!(
-            run(false, 1, 0x18, 0x7e_2ff1, 0x3003).2[..0x2000]
+            run(false, false, 1, 0x18, 0x7e_2ff1, 0x3003).2[..0x2000]
                 .iter()
                 .any(|&b| b != 0)
         );

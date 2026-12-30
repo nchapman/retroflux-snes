@@ -33,7 +33,7 @@ fn internal_ram(address: u32) -> Option<usize> {
 /// Whether a main CPU access through the SA-1 board reaches I-RAM or
 /// BW-RAM rather than the `$2200-$2FFF` register space. Memory words are
 /// charged in one step, like work RAM; register words go byte by byte.
-fn sa1_memory(address: u32) -> bool {
+pub(crate) fn sa1_memory(address: u32) -> bool {
     address & 0x40_f000 != 0x2000
 }
 
