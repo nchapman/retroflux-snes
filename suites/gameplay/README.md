@@ -65,7 +65,7 @@ approved review from the sibling checkout. Only `roms/` is a link.
 ```sh
 (
   set -eu
-  src=../retroflux/regressions/snes
+  src=../retroflux-sdk/regressions/snes
   work=.retroflux/gameplay/shared-snes
   mkdir -p .retroflux/gameplay
   mkdir "$work"
