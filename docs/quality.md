@@ -42,8 +42,8 @@ check that soft reset preserves the host save and its address. They also
 submit a corrupt, full-size snapshot to `retro_unserialize`, then compare
 state bytes, battery data and the next step against a live native session.
 
-The Retroflux contributors’ [bridge at b6e28c7](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L253-L304)
-compares [nominal modes](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/crates/retroflux-libretro-export/src/geometry.rs#L52-L80).
+The Retroflux contributors’ [bridge at d8d51d9](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/crates/retroflux-libretro-export/src/ffi/callbacks.rs#L323-L354)
+compares [nominal modes](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/crates/retroflux-sdk/src/geometry.rs#L79-L86).
 With a fixed 256-dot base and 512-dot maximum, width-only changes are local:
 a frontend declining `SET_GEOMETRY` rejects a height change, not hires.
 [Headless tests](../tests/headless.rs) exercise the same `Core` with a
