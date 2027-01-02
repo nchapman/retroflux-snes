@@ -1,5 +1,11 @@
 # Retroflux SNES changelog
 
+## 0.4.0 — 2027-01-01
+
+- Correct DSP-1 rounding and camera projection, mosaic rendering across windows and game-specific RAM initialization.
+- Improve SA-1, Super FX and S-DD1 execution. Enhancement chip support remains experimental.
+- Update the Retroflux SDK and Lab to `d8d51d9` and add Linux ARM64 builds (glibc 2.28+).
+
 ## 0.3.0 — 2026-12-29
 
 - Add experimental enhancement chips including SA-1, Super FX and SPC7110. Schedule PAL fields by region and fix SPC warm startup.

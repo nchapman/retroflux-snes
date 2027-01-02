@@ -1,7 +1,8 @@
 # Retroflux SNES releases
 
-[Download v0.3.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.3.0).
-Choose the ZIP for Windows x86-64, Linux x86-64, Linux ARM 32-bit
+[Download v0.4.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.4.0).
+Choose the ZIP for Windows x86-64, Linux x86-64, Linux ARM64
+(`linux-arm64` for AArch64 with glibc 2.28+), Linux ARM 32-bit
 (`linux-armv7` for hard-float hosts such as the Miyoo Mini), macOS ARM64
 or Android ARM64. Verify its SHA-256 against `SHA256SUMS` before extracting. Keep
 the license and notices with the library. In RetroArch, put the library
@@ -9,7 +10,7 @@ in the cores directory and the `.info` file in the core info directory.
 Android packages are libraries, not APKs.
 
 For complete corresponding source including locked dependencies, download
-`retroflux-snes-0.3.0-source-vendored.tar.gz` and follow `REBUILD.txt`.
+`retroflux-snes-0.4.0-source-vendored.tar.gz` and follow `REBUILD.txt`.
 The [release workflow](.github/workflows/release.yml) builds from that archive.
 GitHub's automatic source links don't include dependencies.
 
@@ -51,8 +52,8 @@ sound quality, reference accuracy or all hardware modes. On success review
   frozen replay and lifecycle results; report skips and first differences.
 - The manual [export preflight](.github/workflows/export-builds.yml) checks
   architecture and symbols only: Windows x86-64, Linux x86-64, macOS ARM64
-  and Android arm64-v8a. It does not cover the release workflow's Linux ARMv7
-  build, upload artifacts or publish. Test the packaged binaries in Retroflux
+  and Android arm64-v8a. It skips both Linux ARM targets and does not
+  upload artifacts or publish. Test the packaged binaries in Retroflux
   and RetroArch on each desktop, plus RetroArch on Android and a matching
   hard-float frontend on Linux ARMv7.
   Verify controls, audio, geometry, reset, saves and state reload.
